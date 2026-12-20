@@ -295,6 +295,7 @@ def test_stop_event_interrupts_and_keeps_part(tmp_path):
 
 # ------------------------------------------------------------- Fetcher: size + end to end
 def _fetcher(tmp_path, srv, **cfg):
+    cfg.setdefault("audio_only", False)  # these tests cover the whole-file path
     st = F.State(tmp_path / "s.sqlite")
     c = F.FetchConfig(media_dir=tmp_path / "media", audio_dir=tmp_path / "audio",
                       base_url="https://example.invalid/downloads", **cfg)

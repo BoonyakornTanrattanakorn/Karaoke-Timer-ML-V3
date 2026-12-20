@@ -5,13 +5,15 @@ We are a guest on a volunteer-run server, so:
   * generic descriptive User-Agent, no personal info
   * HTTP 429/503 honoured (``Retry-After`` + exponential backoff, shared cool-down across workers)
   * a finished file is never fetched again; partial files resume via HTTP Range into ``.part``
+  * MP4s (88% of the catalogue's bytes) fetch only their audio track with multi-range requests,
+    typically 3-15% of the file (see ``mp4audio``); other containers are downloaded whole
   * the final size is checked against ``medias[0].filesize`` from kara.json
 
 State lives in one SQLite file (``MANIFEST_DIR/fetch_state.sqlite``), one row per kid, so a crash
 or Ctrl-C is harmless: re-running continues where it stopped.
 
     uv run python -m kugiri.data.fetch --list data/ja.txt --sample 200 --seed 0 --dry-run
-    uv run python -m kugiri.data.fetch --list data/ja.txt --sample 200 --seed 0 --max-mbps 40
+    uv run python -m kugiri.data.fetch --list data/ja.txt --sample 200 --seed 0
     uv run python -m kugiri.data.fetch --status
 """
 
@@ -49,6 +51,8 @@ from kugiri.config import (
     MANIFEST_DIR,
     MEDIA_DIR,
 )
+
+from kugiri.data.mp4audio import NotApplicable, RangeError, fetch_audio_only, is_mp4
 
 log = logging.getLogger("kugiri.fetch")
 
@@ -143,6 +147,7 @@ _COLUMNS = {
     "error": "TEXT",
     "attempts": "INTEGER NOT NULL DEFAULT 0",
     "range_supported": "INTEGER",  # 1/0/NULL (unknown)
+    "mode": "TEXT",  # 'audio' (audio track only, MP4) or 'full' (whole media file)
     "download_s": "REAL",
     "audio_path": "TEXT",
     "sample_rate": "INTEGER",
@@ -177,6 +182,10 @@ class State:
             self._db.execute("PRAGMA journal_mode=WAL")
             cols = ", ".join(f"{k} {v}" for k, v in _COLUMNS.items())
             self._db.execute(f"CREATE TABLE IF NOT EXISTS files ({cols})")
+            have = {r[1] for r in self._db.execute("PRAGMA table_info(files)")}
+            for k, v in _COLUMNS.items():  # migrate state files made by older versions
+                if k not in have:
+                    self._db.execute(f"ALTER TABLE files ADD COLUMN {k} {v}")
             self._db.execute("CREATE INDEX IF NOT EXISTS idx_status ON files(status)")
             self._db.commit()
 
@@ -350,14 +359,15 @@ class DownloadResult:
     restarted: bool = False
 
 
-def _check_status(resp) -> None:
-    code = resp.status_code
-    if code in (429, 503):
-        raise RetryableHTTP(f"HTTP {code}", parse_retry_after(resp.headers.get("Retry-After")))
-    if code >= 500:
-        raise RetryableHTTP(f"HTTP {code}", parse_retry_after(resp.headers.get("Retry-After")))
+def raise_for_code(code: int, headers) -> None:
+    if code in (429, 503) or code >= 500:
+        raise RetryableHTTP(f"HTTP {code}", parse_retry_after(headers.get("Retry-After")))
     if code >= 400:
         raise PermanentHTTP(f"HTTP {code}")
+
+
+def _check_status(resp) -> None:
+    raise_for_code(resp.status_code, resp.headers)
 
 
 def head_info(session, url: str, timeout=TIMEOUT) -> HeadInfo:
@@ -454,6 +464,7 @@ def download_attempt(
 
 RETRYABLE_EXC = (
     RetryableHTTP,
+    RangeError,
     requests.ConnectionError,
     requests.Timeout,
     requests.exceptions.ChunkedEncodingError,
@@ -473,8 +484,9 @@ def download_with_retries(
     backoff_base: float = 5.0,
     backoff_cap: float = 600.0,
     sleep: Callable[[float], None] | None = None,
+    attempt_fn: Callable[[], object] | None = None,
 ) -> DownloadResult:
-    """``download_attempt`` + shared cool-down and exponential backoff on retryable errors."""
+    """``download_attempt`` (or ``attempt_fn``) + shared cool-down and exponential backoff."""
     stop = stop or threading.Event()
     sleep = sleep or (lambda s: stop.wait(s))
     last: Exception | None = None
@@ -487,6 +499,8 @@ def download_with_retries(
         if stop.is_set():
             raise Interrupted()
         try:
+            if attempt_fn is not None:
+                return attempt_fn()
             return download_attempt(session, url, part, limiter=limiter, stop=stop,
                                     on_bytes=on_bytes)
         except RETRYABLE_EXC as e:
@@ -564,6 +578,7 @@ class FetchConfig:
     workers: int = 2
     max_mbps: float | None = None
     keep_video: bool = False
+    audio_only: bool = True  # MP4: fetch only the audio track via Range requests
     retry_failed: bool = False
     accept_mismatch: bool = False
     max_retries: int = 6
@@ -617,6 +632,10 @@ class Fetcher:
     def media_path(self, e: Entry) -> Path:
         return self.cfg.media_dir / e.filename
 
+    def audio_src_path(self, e: Entry) -> Path:
+        """Audio-only MP4 made by ``fetch_audio_only``."""
+        return self.cfg.media_dir / f"{Path(e.filename).stem}.audio.mp4"
+
     def audio_path(self, e: Entry) -> Path:
         return self.cfg.audio_dir / f"{e.kid}.flac"
 
@@ -642,6 +661,17 @@ class Fetcher:
                 return "skipped-failed"
 
         try:
+            if self.cfg.audio_only and is_mp4(e.filename) and row.get("mode") != "full":
+                src = self.audio_src_path(e)
+                if src.exists():  # finished earlier (maybe a crash before the DB update)
+                    st.update(kid, DOWNLOADED, error=None)
+                    return self._extract_audio(e, src, audio)
+                ok = self._download_audio(e, src)
+                if ok is True:
+                    return self._extract_audio(e, src, audio)
+                if ok is False:
+                    return "failed"
+                # None: not possible for this file, fall through to the whole file
             have = media.stat().st_size if media.exists() else None
             if have is not None and (have == e.filesize or self.cfg.accept_mismatch):
                 # Finished earlier (maybe a crash before the DB update): never re-download.
@@ -698,6 +728,50 @@ class Fetcher:
                        bytes=res.size, download_s=dt)
             return False
         st.update(kid, DOWNLOADED, bytes=res.size, download_s=dt, downloaded_at=now_iso())
+        return True
+
+    def _download_audio(self, e: Entry, out: Path) -> bool | None:
+        """Audio track only. True = done, False = failed (recorded), None = use the full file."""
+        st, kid = self.state, e.kid
+        url = self.url(e)
+        st.update(kid, DOWNLOADING, error=None)
+        st.bump_attempts(kid)
+        t0 = time.monotonic()
+        try:
+            def attempt():
+                head = head_info(self.session(), url)
+                if head.length is None or not head.accept_ranges:
+                    raise NotApplicable("no length / no Range support")
+                if head.length != e.filesize and not self.cfg.accept_mismatch:
+                    raise PermanentHTTP(f"size_mismatch: expected {e.filesize} got {head.length}")
+                return fetch_audio_only(
+                    self.session(), url, head.length, out, timeout=TIMEOUT, stop=self.stop,
+                    on_bytes=self._on_bytes, limiter=self.limiter, check_status=raise_for_code,
+                )
+
+            res = download_with_retries(
+                self.session(), url, out, cooldown=self.cooldown, stop=self.stop,
+                max_retries=self.cfg.max_retries, backoff_base=self.cfg.backoff_base,
+                sleep=self._sleep, attempt_fn=attempt,
+            )
+        except Interrupted:
+            raise
+        except NotApplicable as ex:
+            log.info("%s: audio-only not possible (%s); fetching the whole file", kid, ex)
+            st.update(kid, PENDING, mode="full")
+            return None
+        except PermanentHTTP as ex:
+            msg = str(ex)
+            self._fail(kid, msg if msg.startswith("size_mismatch") else f"http: {msg}")
+            return False
+        except (*RETRYABLE_EXC,) as ex:
+            self._fail(kid, f"network: {ex}")
+            return False
+        dt = time.monotonic() - t0
+        log.info("%s: audio-only %.1f of %.1f MB (%d requests) in %.1fs", kid, res.fetched / 1e6,
+                 res.total / 1e6, res.requests, dt)
+        st.update(kid, DOWNLOADED, mode="audio", bytes=res.fetched, range_supported=1,
+                  download_s=dt, downloaded_at=now_iso())
         return True
 
     def _extract_audio(self, e: Entry, media: Path, audio: Path) -> str:
@@ -760,13 +834,25 @@ def load_entries(rels: list[str], base: Path = KMBASE_DIR) -> list[Entry]:
     return out
 
 
-def remaining_bytes(entries: list[Entry], state: State | None) -> tuple[int, int]:
+AUDIO_BYTES_PER_S = 24_000  # rough estimate of an MP4 audio track (192 kbit/s)
+
+
+def expected_bytes(e: Entry, audio_only: bool = True) -> int:
+    """What we expect to download for ``e`` (an estimate when fetching the audio track only)."""
+    if audio_only and is_mp4(e.filename):
+        guess = int(e.duration_s * AUDIO_BYTES_PER_S) if e.duration_s else e.filesize // 10
+        return min(e.filesize, guess)
+    return e.filesize
+
+
+def remaining_bytes(entries: list[Entry], state: State | None,
+                    audio_only: bool = False) -> tuple[int, int]:
     """(count, expected bytes) of entries whose audio is not yet extracted."""
     done = set()
     if state is not None:
         done = {r["kid"] for r in state.all() if r["status"] == EXTRACTED}
     todo = [e for e in entries if e.kid not in done]
-    return len(todo), sum(e.filesize for e in todo)
+    return len(todo), sum(expected_bytes(e, audio_only) for e in todo)
 
 
 def print_status(state: State) -> None:
@@ -799,6 +885,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--max-mbps", type=float, default=None,
                    help="total bandwidth cap in megabits/s across workers (default unlimited)")
     p.add_argument("--keep-video", action="store_true", help="keep the video after extraction")
+    p.add_argument("--full-media", action="store_true",
+                   help="always download whole files (default: MP4s fetch only their audio track)")
     p.add_argument("--retry-failed", action="store_true", help="retry rows marked failed")
     p.add_argument("--accept-mismatch", action="store_true",
                    help="accept files whose size differs from kara.json (media updated by KM)")
@@ -836,9 +924,9 @@ def main(argv: list[str] | None = None) -> int:
 
     total = sum(e.filesize for e in entries)
     st = State(sp) if sp.exists() or not args.dry_run else None
-    n_todo, b_todo = remaining_bytes(entries, st)
-    print(f"selected {len(entries)} songs, {total / 1e9:.2f} GB expected; "
-          f"{n_todo} still to fetch ({b_todo / 1e9:.2f} GB)")
+    n_todo, b_todo = remaining_bytes(entries, st, audio_only=not args.full_media)
+    print(f"selected {len(entries)} songs, {total / 1e9:.2f} GB of media; "
+          f"{n_todo} still to fetch (~{b_todo / 1e9:.2f} GB to download)")
     if args.dry_run:
         if st:
             st.close()
@@ -853,6 +941,7 @@ def main(argv: list[str] | None = None) -> int:
 
     cfg = FetchConfig(
         workers=args.workers, max_mbps=args.max_mbps, keep_video=args.keep_video,
+        audio_only=not args.full_media,
         retry_failed=args.retry_failed, accept_mismatch=args.accept_mismatch,
     )
     bar = tqdm(total=b_todo, unit="B", unit_scale=True, unit_divisor=1000, desc="fetch")

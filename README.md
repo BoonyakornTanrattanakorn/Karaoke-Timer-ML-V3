@@ -9,7 +9,8 @@ uv sync
 uv run pytest -q
 ```
 
-Data lives in `./data` (git-ignored). Set `KUGIRI_DATA` to put it elsewhere.
+Data lives in `./data` (git-ignored). Set `KUGIRI_DATA` to put it elsewhere, or make `./data` a
+junction/symlink (this machine: `./data` → `E:\kugiri`).
 
 ## Phase 1 data pipeline
 
@@ -23,8 +24,9 @@ uv run python -m kugiri.data.kmbase --out data/manifest/catalogue.parquet
 # 3. List of Japanese kara.json files used by the fetcher
 (cd data/karaokebase && grep -l '"4dcf9614-7914-42aa-99f4-dbce2e059133"' karaokes/*.kara.json) > data/ja.txt
 
-# 4. Download media politely and extract mono FLAC (resumable; state in manifest/fetch_state.sqlite)
-uv run python -m kugiri.data.fetch --list data/ja.txt --sample 200 --seed 0 --workers 2 --max-mbps 40
+# 4. Download audio and extract mono FLAC (resumable; state in manifest/fetch_state.sqlite).
+#    MP4s fetch only their audio track (multi-range requests); --full-media downloads whole files.
+uv run python -m kugiri.data.fetch --list data/ja.txt --sample 200 --seed 0 --workers 4
 uv run python -m kugiri.data.fetch --status
 
 # Surveys
@@ -40,7 +42,8 @@ uv run python scripts/mora_survey.py
 | `src/kugiri/data/ass.py` | `.ass` karaoke parser (`Comment … karaoke` lines are ground truth) |
 | `src/kugiri/data/kmbase.py` | Karaoke Mugen catalogue |
 | `src/kugiri/data/mora.py` | Romaji/kana → phonetic mora (115 tokens) |
-| `src/kugiri/data/fetch.py` | Polite resumable downloader + FLAC extraction |
+| `src/kugiri/data/fetch.py` | Resumable downloader + FLAC extraction |
+| `src/kugiri/data/mp4audio.py` | Fetch only an MP4's audio track via HTTP Range |
 | `src/kugiri/eval/metrics.py` | Boundary metrics (T1/T2/T3 from proposal §1a) |
 
 ## Licence

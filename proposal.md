@@ -96,8 +96,9 @@ Stage A robust to music. Their precision limit is resolution, which Stage B fixe
 carry kana/kanji lines.
 
 1. **Fetch:** metadata + `.ass`; exact media size known up front from `kara.json` `filesize`.
-   Polite downloader: rate-limited, resumable, no re-fetch. Extract audio, then (by default)
-   delete the video.
+   Resumable downloader, no re-fetch, honours 429/503. MP4s (88% of the bytes) fetch only
+   their audio track via multi-range requests (bit-exact, ~3-15% of the file); other
+   containers download whole. Extract mono FLAC, then delete the source.
 2. **Parse `.ass`:** lines → `{text, start, end, line_id, style/actor}`; syllables from `\k`,
    `\kf`, `\ko`, `\K`; comment lines with original text; multiple styles.
 3. **Phonetic mora, not kana spelling.** Timing only depends on sound (`wa` is the same whether
@@ -174,8 +175,8 @@ condition and the KM kana/kanji karas.
 6. Mirroring KM media is out of scope for Kugiri. If wanted, ask KM (Discord/GitLab);
    it would mean keeping full videos and serving bandwidth long term.
 7. Stack: `uv`, Python 3.11, PyTorch CUDA 12.x; `audio-separator` (BS-RoFormer karaoke), Demucs
-   as alternative; private GitHub repo; zet-wu in a git-ignored folder. Data location: user's
-   choice (configurable path).
+   as alternative; private GitHub repo; zet-wu in a git-ignored folder.
+8. Data lives on `E:\kugiri` (`./data` is a junction to it). No bandwidth cap; 4 connections.
 
 ## 7. Compute budget
 
