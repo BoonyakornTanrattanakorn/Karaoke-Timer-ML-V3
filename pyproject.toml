@@ -22,7 +22,10 @@ ml = [
 sep = ["audio-separator[gpu]>=0.30"]
 
 [dependency-groups]
-dev = ["pytest>=8"]
+dev = [
+    "psutil>=7.2.2",
+    "pytest>=8",
+]
 
 [tool.uv.sources]
 torch = { index = "pytorch-cu132" }
