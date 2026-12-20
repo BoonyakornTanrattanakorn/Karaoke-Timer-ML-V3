@@ -12,10 +12,26 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+ml = [
+    "torch==2.15.0",
+    "torchaudio==2.11.1",
+    "transformers>=5,<6",
+    "pysubs2>=1.4.4,<2",
+    "yohane",  # baseline (MIT): NextFire forced aligner
+]
 sep = ["audio-separator[gpu]>=0.30"]
 
 [dependency-groups]
 dev = ["pytest>=8"]
+
+[tool.uv.sources]
+torch = { index = "pytorch-cu132" }
+yohane = { git = "https://github.com/Japan7/yohane" }
+
+[[tool.uv.index]]
+name = "pytorch-cu132"
+url = "https://download.pytorch.org/whl/cu132"
+explicit = true
 
 [build-system]
 requires = ["hatchling"]
