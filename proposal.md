@@ -165,7 +165,7 @@ condition and the KM kana/kanji karas.
 
 **2026-12-20**
 1. Release public, non-commercial: weights **CC BY-NC-SA 4.0** (allows NextFire init, credit
-   NextFire/Japan7 — licence to be confirmed on the model card before Phase 3). Audio and raw
+   NextFire/Japan7; model card confirms CC BY-NC-SA 4.0). Audio and raw
    karas never redistributed.
 2. Compute: local RTX 3070 Ti 8 GB + 200 Colab CU/month (§7).
 3. Duets later (Phase 6). V1/V2 reference only.
@@ -174,9 +174,11 @@ condition and the KM kana/kanji karas.
    test set.
 6. Mirroring KM media is out of scope for Kugiri. If wanted, ask KM (Discord/GitLab);
    it would mean keeping full videos and serving bandwidth long term.
-7. Stack: `uv`, Python 3.11, PyTorch CUDA 12.x; `audio-separator` (BS-RoFormer karaoke), Demucs
-   as alternative; private GitHub repo; zet-wu in a git-ignored folder.
+7. Stack: `uv`, Python 3.11, PyTorch 2.15 cu132; `audio-separator` with
+   `vocals_mel_band_roformer` (all vocals, so choruses survive; karaoke lead/backing models rejected); private GitHub repo; zet-wu in a git-ignored folder.
 8. Data lives on `E:\kugiri` (`./data` is a junction to it). No bandwidth cap; 4 connections.
+9. **T2 ceiling** (1,195 independent human-vs-human pairs): onset MAE 40 ms, P95 120 ms,
+   hit@50/100/200 = 80.0 / 93.5 / 98.2%.
 
 ## 7. Compute budget
 
