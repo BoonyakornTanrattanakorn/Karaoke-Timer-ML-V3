@@ -1,0 +1,244 @@
+"""Run an aligner over a list of kids, cache hypotheses, score against the KM reference.
+
+    uv run python -m kugiri.eval.run --run-name nextfire_global_mix --kids-file data/manifest/pilot_kids.txt \\
+        --limit 5 --audio-source mix --mode global --device cpu
+
+Layout of ``data/runs/<run_name>/``:
+
+    run_config.json      settings of the run (a rerun with different mode/source/model is refused)
+    <kid>.json           hypothesis per song (AlignResult); presence = song done, so reruns resume
+    <kid>.hyp.ass        same hypothesis as KM-style karaoke Comment lines, for Aegisub
+    <kid>.emission.npy   with --save-emissions: log-probs [T, V] at 20 ms (+ <kid>.emission.vocab.json)
+    scores.parquet       one row per song: all metrics of kugiri.eval.metrics + run info
+    summary.md           run settings + ``format_table`` of the aggregate
+
+``--mode oracle-lines`` reads reference line times: diagnostic only (see kugiri.align.nextfire).
+Hypothesis ends are snapped to the next syllable start (yohane's ``make_ass`` convention) unless
+``--no-snap``; the gap-only / line-end metrics are the meaningful offset numbers.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+import time
+from pathlib import Path
+from typing import Any
+
+from kugiri.align.common import AlignResult, load_result, save_result, to_units
+from kugiri.align.write_ass import write_ass
+from kugiri.config import AUDIO_DIR, DATA_DIR, KMBASE_DIR, MANIFEST_DIR, VOCALS_DIR
+from kugiri.data.ass import parse_ass
+from kugiri.data.kmbase import ass_path, load_kara
+from kugiri.eval.metrics import aggregate, format_table, score_song, units_from_lines
+from kugiri.types import Line
+
+RUN_KEYS = ("mode", "audio_source", "model", "snap_ends")
+
+
+def read_kids(path: str | Path) -> list[str]:
+    out = []
+    for raw in Path(path).read_text(encoding="utf-8").splitlines():
+        s = raw.split("#", 1)[0].strip()
+        if s:
+            out.append(s)
+    return out
+
+
+def audio_path_for(kid: str, source: str, audio_dir: Path = AUDIO_DIR, vocals_dir: Path = VOCALS_DIR) -> Path:
+    return (vocals_dir if source == "vocals" else audio_dir) / f"{kid}.flac"
+
+
+def load_reference(kid: str, kmbase: Path = KMBASE_DIR) -> tuple[list[Line], float]:
+    """KM reference lines (ground truth) and the media duration of one kid. Raises on any problem."""
+    meta = load_kara(Path(kmbase) / "karaokes" / f"{kid}.kara.json")
+    p = ass_path(Path(kmbase), meta)
+    if p is None or not p.exists():
+        raise FileNotFoundError(f"no lyrics file for {kid}")
+    lines = parse_ass(p).lines
+    if not any(not s.is_gap for ln in lines for s in ln.syllables):
+        raise ValueError("no karaoke syllables in the reference .ass")
+    return lines, meta.duration_s
+
+
+def score_one(kid: str, lines: list[Line], res: AlignResult, duration_s: float, snap: bool = True):
+    """Score a hypothesis against the reference. ValueError on length mismatch."""
+    ref = units_from_lines(lines)
+    hyp = to_units(lines, res, snap=snap)
+    return score_song(ref, hyp, duration_s=duration_s or None, song_id=kid)
+
+
+def _show(lines: list[Line], res: AlignResult, n: int) -> None:
+    by = {(h.line_id, h.syl_index): h for h in res.hyps}
+    for ln in lines[:n]:
+        row = []
+        for si, s in enumerate(ln.syllables):
+            h = by.get((ln.line_id, si))
+            if h is not None:
+                row.append(f"{s.text.strip() or '_'}[{s.start_ms / 1000:.2f}|{h.start_ms / 1000:.2f}{'!' if h.flagged else ''}]")
+        print(f"   L{ln.line_id}: " + " ".join(row), flush=True)
+
+
+def run(
+    kids: list[str],
+    run_dir: Path,
+    *,
+    mode: str,
+    audio_source: str,
+    device: str | None,
+    snap: bool = True,
+    margin_ms: int = 300,
+    chunk_s: float = 0.0,
+    save_emissions: bool = False,
+    show: int = 0,
+    audio_dir: Path = AUDIO_DIR,
+    vocals_dir: Path = VOCALS_DIR,
+    kmbase: Path = KMBASE_DIR,
+    emitter: Any = None,
+    align_fn: Any = None,
+) -> dict:
+    """Process ``kids`` (resumable) and return ``aggregate()`` output. ``align_fn``/``emitter`` are for tests."""
+    from kugiri.align import nextfire
+
+    run_dir.mkdir(parents=True, exist_ok=True)
+    cfg = {"mode": mode, "audio_source": audio_source, "model": nextfire.MODEL_ID, "snap_ends": snap}
+    cfg_path = run_dir / "run_config.json"
+    if cfg_path.exists():
+        old = json.loads(cfg_path.read_text(encoding="utf-8"))
+        diff = {k: (old.get(k), cfg[k]) for k in RUN_KEYS if old.get(k) != cfg[k]}
+        if diff:
+            raise SystemExit(f"{cfg_path} was made with different settings {diff}; use another --run-name")
+    cfg.update(device=device or "auto", margin_ms=margin_ms, chunk_s=chunk_s)
+    cfg_path.write_text(json.dumps(cfg, indent=1), encoding="utf-8")
+
+    align_fn = align_fn or nextfire.align_song
+    if emitter is None and align_fn is nextfire.align_song:
+        emitter = nextfire.NextFireEmitter(device)
+
+    scores, extra = [], {}
+    for n, kid in enumerate(kids, 1):
+        t0 = time.perf_counter()
+        err = ""
+        res: AlignResult | None = None
+        try:
+            lines, dur = load_reference(kid, kmbase)
+            cache = run_dir / f"{kid}.json"
+            cached = cache.exists()
+            if cached:
+                res = load_result(cache)
+            else:
+                ap = audio_path_for(kid, audio_source, audio_dir, vocals_dir)
+                if not ap.exists():
+                    raise FileNotFoundError(f"missing audio {ap}")
+                res, _ = align_fn(
+                    ap, lines, emitter, mode=mode, margin_ms=margin_ms, chunk_s=chunk_s, kid=kid,
+                    audio_source=audio_source,
+                    emission_out=(run_dir / f"{kid}.emission.npy") if save_emissions else None,
+                )
+                save_result(res, cache)
+                write_ass(run_dir / f"{kid}.hyp.ass", lines, res, snap)
+            sc = score_one(kid, lines, res, res.audio_dur_s or dur, snap)
+            extra[kid] = res
+            if show:
+                _show(lines, res, show)
+            msg = f"{'cached' if cached else f'{res.elapsed_s:.1f}s'}"
+            if sc.completed:
+                msg += f" on50 {sc.m['onset_hit_50']:.1%} on100 {sc.m['onset_hit_100']:.1%} MAE {sc.m['onset_mae']:.0f}ms"
+            if res.failed:
+                msg += f" FAILED({res.error})"
+        except Exception as e:
+            err = f"{type(e).__name__}: {e}"
+            sc = score_song([], [], song_id=kid)
+            msg = f"SKIPPED {err}"
+        scores.append((sc, err))
+        print(f"[{n}/{len(kids)}] {kid} {msg}", flush=True)
+
+    agg = aggregate([s for s, _ in scores])
+    rows = []
+    for row, (sc, err) in zip(agg["per_song"], scores):
+        r = extra.get(sc.song_id)
+        row = dict(row)
+        row["kid"] = row.pop("song_id")
+        row.update(
+            mode=mode, audio_source=audio_source,
+            error=err or (r.error if r else ""),
+            failed=bool(r.failed) if r else False,
+            n_fallback_lines=int(r.n_fallback_lines) if r else 0,
+            elapsed_s=float(r.elapsed_s) if r else float("nan"),
+            emission_s=float(r.emission_s) if r else float("nan"),
+            peak_rss_mb=float(r.peak_rss_mb) if r else float("nan"),
+            peak_vram_mb=float(r.peak_vram_mb) if r else float("nan"),
+            chunk_s=float(r.chunk_s) if r else float("nan"),
+            audio_dur_s=float(r.audio_dur_s) if r else float("nan"),
+            device=r.device if r else "",
+        )
+        rows.append(row)
+    write_scores(run_dir / "scores.parquet", rows)
+    (run_dir / "summary.md").write_text(summary_md(run_dir.name, cfg, agg, rows), encoding="utf-8")
+    return agg
+
+
+def write_scores(path: Path, rows: list[dict]) -> None:
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    pq.write_table(pa.Table.from_pylist(rows), path)
+
+
+def summary_md(name: str, cfg: dict, agg: dict, rows: list[dict]) -> str:
+    done = [r for r in rows if r["completed"]]
+    el = [r["elapsed_s"] for r in done if r["elapsed_s"] == r["elapsed_s"]]
+    head = [
+        f"# Run `{name}`",
+        "",
+        f"mode `{cfg['mode']}`"
+        + ("  **(uses reference line times: diagnostic, not a real result)**" if cfg["mode"] == "oracle-lines" else "")
+        + f", audio `{cfg['audio_source']}`, model `{cfg['model']}`, device `{cfg.get('device')}`, "
+        + f"ends {'snapped to next start' if cfg['snap_ends'] else 'raw token ends'}.",
+        "",
+    ]
+    if el:
+        head.append(f"Align time per song: mean {sum(el) / len(el):.1f} s, max {max(el):.1f} s "
+                    f"(peak RSS {max(r['peak_rss_mb'] for r in done):.0f} MB, peak VRAM {max(r['peak_vram_mb'] for r in done):.0f} MB).")
+        head.append("")
+    fb = [r["kid"] for r in rows if r.get("failed")]
+    if fb:
+        head += [f"Whole-song fallback: {', '.join(fb)}", ""]
+    skipped = [f"{r['kid']}: {r['error']}" for r in rows if r["error"] and not r.get("failed")]
+    if skipped:
+        head += ["Not scored:", *[f"- {s}" for s in skipped], ""]
+    return "\n".join(head) + format_table(agg) + "\n"
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--run-name", required=True)
+    ap.add_argument("--kids-file", type=Path, default=MANIFEST_DIR / "pilot_kids.txt")
+    ap.add_argument("--kid", action="append", default=[], help="explicit kid (repeatable); overrides --kids-file")
+    ap.add_argument("--limit", type=int, default=0, help="first N kids only (0 = all)")
+    ap.add_argument("--audio-source", choices=("mix", "vocals"), default="mix")
+    ap.add_argument("--mode", choices=("global", "oracle-lines"), default="global")
+    ap.add_argument("--device", default=None, help="cpu | cuda | cuda:0 (default: cuda if available)")
+    ap.add_argument("--runs-dir", type=Path, default=DATA_DIR / "runs")
+    ap.add_argument("--margin-ms", type=int, default=300, help="oracle-lines window margin")
+    ap.add_argument("--chunk-s", type=float, default=0.0, help="emission window in s (0 = whole song, like yohane)")
+    ap.add_argument("--no-snap", action="store_true", help="score raw token ends instead of snapped ends")
+    ap.add_argument("--save-emissions", action="store_true")
+    ap.add_argument("--show", type=int, default=0, help="print N lines per song: syllable[ref|hyp start s]")
+    a = ap.parse_args(argv)
+
+    kids = a.kid or read_kids(a.kids_file)
+    if a.limit:
+        kids = kids[: a.limit]
+    agg = run(
+        kids, a.runs_dir / a.run_name, mode=a.mode, audio_source=a.audio_source, device=a.device,
+        snap=not a.no_snap, margin_ms=a.margin_ms, chunk_s=a.chunk_s, save_emissions=a.save_emissions,
+        show=a.show,
+    )
+    print(format_table(agg))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
