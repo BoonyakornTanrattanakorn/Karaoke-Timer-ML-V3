@@ -1,0 +1,13 @@
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+# all data, media, audio, external eval sets stay out of git
+/data/
+/external/
+*.flac
+*.opus
+*.mp4
+*.webm
+*.mkv
+.env

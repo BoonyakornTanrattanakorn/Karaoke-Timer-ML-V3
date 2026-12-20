@@ -1,0 +1,880 @@
+"""Polite, resumable downloader for Karaoke Mugen media from kara.moe + audio extraction.
+
+We are a guest on a volunteer-run server, so:
+  * few concurrent downloads (default 2), optional global bandwidth cap (``--max-mbps``)
+  * generic descriptive User-Agent, no personal info
+  * HTTP 429/503 honoured (``Retry-After`` + exponential backoff, shared cool-down across workers)
+  * a finished file is never fetched again; partial files resume via HTTP Range into ``.part``
+  * the final size is checked against ``medias[0].filesize`` from kara.json
+
+State lives in one SQLite file (``MANIFEST_DIR/fetch_state.sqlite``), one row per kid, so a crash
+or Ctrl-C is harmless: re-running continues where it stopped.
+
+    uv run python -m kugiri.data.fetch --list data/ja.txt --sample 200 --seed 0 --dry-run
+    uv run python -m kugiri.data.fetch --list data/ja.txt --sample 200 --seed 0 --max-mbps 40
+    uv run python -m kugiri.data.fetch --status
+"""
+
+from __future__ import annotations
+
+import argparse
+import contextlib
+import email.utils
+import json
+import logging
+import os
+import random
+import re
+import shutil
+import sqlite3
+import subprocess
+import sys
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Callable
+from urllib.parse import quote
+
+import requests
+from tqdm import tqdm
+
+from kugiri.config import (
+    AUDIO_DIR,
+    DATA_DIR,
+    KARA_MOE_DOWNLOADS,
+    KMBASE_DIR,
+    MANIFEST_DIR,
+    MEDIA_DIR,
+)
+
+log = logging.getLogger("kugiri.fetch")
+
+USER_AGENT = "kugiri-dataset-fetcher/0.1 (research; non-commercial)"
+CHUNK = 128 * 1024
+TIMEOUT = (15, 60)  # connect, read
+MAX_RETRY_AFTER = 3600.0
+
+PENDING, DOWNLOADING, DOWNLOADED, EXTRACTED, FAILED = (
+    "pending",
+    "downloading",
+    "downloaded",
+    "extracted",
+    "failed",
+)
+STATUSES = (PENDING, DOWNLOADING, DOWNLOADED, EXTRACTED, FAILED)
+
+# Allowed status transitions (same-state "transitions" are always allowed: progress updates).
+ALLOWED: dict[str, set[str]] = {
+    PENDING: {DOWNLOADING, DOWNLOADED, FAILED},
+    DOWNLOADING: {PENDING, DOWNLOADED, FAILED},
+    DOWNLOADED: {DOWNLOADING, EXTRACTED, FAILED},
+    EXTRACTED: {PENDING},  # only to repair: audio file vanished
+    FAILED: {PENDING, DOWNLOADING, DOWNLOADED},
+}
+
+
+# --------------------------------------------------------------------------------------------
+# kara.json entries
+# --------------------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Entry:
+    kid: str
+    filename: str
+    filesize: int
+    duration_s: float = 0.0
+
+
+def load_entry(kara_json: Path) -> Entry | None:
+    """Read medias[0] of a *.kara.json. Returns None (with a warning) if it has no media."""
+    try:
+        d = json.loads(kara_json.read_text(encoding="utf-8"))
+        m = d["medias"][0]
+        kid = d.get("data", {}).get("kid") or kara_json.name.removesuffix(".kara.json")
+        return Entry(kid, m["filename"], int(m["filesize"]), float(m.get("duration") or 0))
+    except (OSError, ValueError, KeyError, IndexError, TypeError) as e:
+        log.warning("skipping %s: %s", kara_json, e)
+        return None
+
+
+def kid_from_rel(rel: str) -> str:
+    return Path(rel.strip()).name.removesuffix(".kara.json")
+
+
+def read_list(list_path: Path) -> list[str]:
+    """Relative paths (to KMBASE_DIR) of kara.json files, blank lines ignored, order kept."""
+    return [ln.strip() for ln in list_path.read_text(encoding="utf-8").splitlines() if ln.strip()]
+
+
+def select_kids(
+    rels: list[str],
+    *,
+    kids: list[str] | None = None,
+    sample: int | None = None,
+    seed: int = 0,
+    limit: int | None = None,
+) -> list[str]:
+    """Pick relative paths. ``--kids`` filters, ``--sample`` is reproducible, ``--limit`` truncates."""
+    if kids:
+        wanted = set(kids)
+        rels = [r for r in rels if kid_from_rel(r) in wanted]
+    if sample is not None and sample < len(rels):
+        rels = random.Random(seed).sample(sorted(rels), sample)
+        rels.sort()
+    if limit is not None:
+        rels = rels[:limit]
+    return rels
+
+
+# --------------------------------------------------------------------------------------------
+# SQLite state
+# --------------------------------------------------------------------------------------------
+
+_COLUMNS = {
+    "kid": "TEXT PRIMARY KEY",
+    "filename": "TEXT NOT NULL",
+    "status": "TEXT NOT NULL",
+    "bytes": "INTEGER NOT NULL DEFAULT 0",  # bytes actually on disk / downloaded
+    "expected_bytes": "INTEGER",  # medias[0].filesize from kara.json
+    "error": "TEXT",
+    "attempts": "INTEGER NOT NULL DEFAULT 0",
+    "range_supported": "INTEGER",  # 1/0/NULL (unknown)
+    "download_s": "REAL",
+    "audio_path": "TEXT",
+    "sample_rate": "INTEGER",
+    "channels": "INTEGER",
+    "codec": "TEXT",
+    "duration_s": "REAL",
+    "created_at": "TEXT",
+    "updated_at": "TEXT",
+    "downloaded_at": "TEXT",
+    "extracted_at": "TEXT",
+}
+
+
+def now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+class InvalidTransition(Exception):
+    pass
+
+
+class State:
+    """Thread-safe wrapper around the SQLite state file."""
+
+    def __init__(self, path: Path):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        self.path = path
+        self._lock = threading.RLock()
+        self._db = sqlite3.connect(path, check_same_thread=False, timeout=30)
+        self._db.row_factory = sqlite3.Row
+        with self._lock:
+            self._db.execute("PRAGMA journal_mode=WAL")
+            cols = ", ".join(f"{k} {v}" for k, v in _COLUMNS.items())
+            self._db.execute(f"CREATE TABLE IF NOT EXISTS files ({cols})")
+            self._db.execute("CREATE INDEX IF NOT EXISTS idx_status ON files(status)")
+            self._db.commit()
+
+    def close(self) -> None:
+        with self._lock:
+            self._db.close()
+
+    def ensure(self, entries: list[Entry]) -> None:
+        """Insert unseen kids as pending; refresh expected size/filename of existing rows."""
+        ts = now_iso()
+        with self._lock:
+            for e in entries:
+                self._db.execute(
+                    "INSERT OR IGNORE INTO files(kid, filename, status, expected_bytes, created_at,"
+                    " updated_at) VALUES (?,?,?,?,?,?)",
+                    (e.kid, e.filename, PENDING, e.filesize, ts, ts),
+                )
+                self._db.execute(
+                    "UPDATE files SET filename=?, expected_bytes=? WHERE kid=?",
+                    (e.filename, e.filesize, e.kid),
+                )
+            self._db.commit()
+
+    def get(self, kid: str) -> dict | None:
+        with self._lock:
+            r = self._db.execute("SELECT * FROM files WHERE kid=?", (kid,)).fetchone()
+        return dict(r) if r else None
+
+    def all(self) -> list[dict]:
+        with self._lock:
+            return [dict(r) for r in self._db.execute("SELECT * FROM files ORDER BY kid")]
+
+    def update(self, kid: str, status: str | None = None, **fields) -> None:
+        """Update a row; if ``status`` is given the transition must be allowed."""
+        bad = set(fields) - set(_COLUMNS)
+        if bad:
+            raise KeyError(f"unknown column(s): {sorted(bad)}")
+        with self._lock:
+            row = self.get(kid)
+            if row is None:
+                raise KeyError(kid)
+            if status is not None:
+                if status not in STATUSES:
+                    raise ValueError(f"unknown status {status!r}")
+                if status != row["status"] and status not in ALLOWED[row["status"]]:
+                    raise InvalidTransition(f"{kid}: {row['status']} -> {status}")
+                fields["status"] = status
+            fields["updated_at"] = now_iso()
+            sets = ", ".join(f"{k}=?" for k in fields)
+            self._db.execute(f"UPDATE files SET {sets} WHERE kid=?", (*fields.values(), kid))
+            self._db.commit()
+
+    def bump_attempts(self, kid: str) -> None:
+        with self._lock:
+            self._db.execute("UPDATE files SET attempts=attempts+1 WHERE kid=?", (kid,))
+            self._db.commit()
+
+    def summary(self) -> list[dict]:
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT status, COUNT(*) n, COALESCE(SUM(bytes),0) b,"
+                " COALESCE(SUM(expected_bytes),0) e, COALESCE(SUM(duration_s),0) d"
+                " FROM files GROUP BY status"
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+
+# --------------------------------------------------------------------------------------------
+# Politeness helpers
+# --------------------------------------------------------------------------------------------
+
+
+def parse_retry_after(value: str | None, now: datetime | None = None) -> float | None:
+    """Retry-After is either delta-seconds or an HTTP-date. Returns seconds (>=0) or None."""
+    if value is None:
+        return None
+    value = str(value).strip()
+    if not value:
+        return None
+    if re.fullmatch(r"\d+(\.\d+)?", value):
+        return float(value)
+    try:
+        dt = email.utils.parsedate_to_datetime(value)
+    except (TypeError, ValueError, IndexError):
+        return None
+    if dt is None:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    now = now or datetime.now(timezone.utc)
+    return max(0.0, (dt - now).total_seconds())
+
+
+def backoff_delay(attempt: int, retry_after: float | None, base: float = 5.0, cap: float = 600.0,
+                  jitter: Callable[[], float] = lambda: random.random() * 0.25) -> float:
+    """Exponential backoff (base * 2**attempt, capped); never shorter than the server's Retry-After."""
+    delay = min(cap, base * (2**attempt))
+    if retry_after is not None:
+        delay = max(delay, min(retry_after, MAX_RETRY_AFTER))
+    return delay * (1.0 + jitter())
+
+
+class RateLimiter:
+    """Global byte-rate cap shared by all workers (None/0 = unlimited)."""
+
+    def __init__(self, mbps: float | None, clock=time.monotonic, sleep=time.sleep):
+        self.rate = (mbps * 1e6 / 8.0) if mbps else 0.0  # bytes per second
+        self._lock = threading.Lock()
+        self._next = 0.0
+        self._clock, self._sleep = clock, sleep
+
+    def consume(self, n: int) -> None:
+        if not self.rate:
+            return
+        with self._lock:
+            now = self._clock()
+            start = max(self._next, now)
+            self._next = start + n / self.rate
+            wait = start - now
+        if wait > 0:
+            self._sleep(wait)
+
+
+class Cooldown:
+    """Shared 'server asked us to back off' deadline: every worker waits for it."""
+
+    def __init__(self, clock=time.monotonic):
+        self._until = 0.0
+        self._lock = threading.Lock()
+        self._clock = clock
+
+    def set(self, seconds: float) -> None:
+        with self._lock:
+            self._until = max(self._until, self._clock() + seconds)
+
+    def remaining(self) -> float:
+        with self._lock:
+            return max(0.0, self._until - self._clock())
+
+
+# --------------------------------------------------------------------------------------------
+# HTTP download with Range resume
+# --------------------------------------------------------------------------------------------
+
+
+class Interrupted(Exception):
+    pass
+
+
+class RetryableHTTP(Exception):
+    def __init__(self, msg: str, retry_after: float | None = None):
+        super().__init__(msg)
+        self.retry_after = retry_after
+
+
+class PermanentHTTP(Exception):
+    pass
+
+
+@dataclass
+class HeadInfo:
+    length: int | None
+    accept_ranges: bool
+
+
+@dataclass
+class DownloadResult:
+    size: int  # bytes in the finished file
+    resumed_from: int = 0
+    range_supported: bool | None = None
+    restarted: bool = False
+
+
+def _check_status(resp) -> None:
+    code = resp.status_code
+    if code in (429, 503):
+        raise RetryableHTTP(f"HTTP {code}", parse_retry_after(resp.headers.get("Retry-After")))
+    if code >= 500:
+        raise RetryableHTTP(f"HTTP {code}", parse_retry_after(resp.headers.get("Retry-After")))
+    if code >= 400:
+        raise PermanentHTTP(f"HTTP {code}")
+
+
+def head_info(session, url: str, timeout=TIMEOUT) -> HeadInfo:
+    """HEAD the URL; a server that rejects HEAD is treated as 'no Range, unknown length'."""
+    resp = session.head(url, headers={"Accept-Encoding": "identity"}, allow_redirects=True,
+                        timeout=timeout)
+    with contextlib.closing(resp):
+        if resp.status_code in (405, 501):
+            return HeadInfo(None, False)
+        _check_status(resp)
+        cl = resp.headers.get("Content-Length")
+        ranges = (resp.headers.get("Accept-Ranges") or "").lower()
+        return HeadInfo(int(cl) if cl and cl.isdigit() else None, "bytes" in ranges)
+
+
+_CR = re.compile(r"bytes\s+(\d+)-(\d+)/(\d+|\*)")
+
+
+def download_attempt(
+    session,
+    url: str,
+    part: Path,
+    *,
+    limiter: RateLimiter | None = None,
+    stop: threading.Event | None = None,
+    on_bytes: Callable[[int], None] | None = None,
+    timeout=TIMEOUT,
+) -> DownloadResult:
+    """One attempt: HEAD, then GET (with Range if a usable ``.part`` exists) into ``part``.
+
+    Raises RetryableHTTP / requests exceptions (retry later; the partial file is kept so the next
+    attempt resumes), PermanentHTTP, or Interrupted.
+    """
+    part.parent.mkdir(parents=True, exist_ok=True)
+    head = head_info(session, url, timeout)
+    existing = part.stat().st_size if part.exists() else 0
+    restarted = False
+
+    if existing:
+        if head.length is not None and existing == head.length:
+            return DownloadResult(existing, existing, head.accept_ranges)  # already complete
+        if not head.accept_ranges or (head.length is not None and existing > head.length):
+            log.info("cannot resume %s (range=%s); restarting", part.name, head.accept_ranges)
+            part.unlink()
+            existing, restarted = 0, True
+
+    for _ in range(2):  # second pass only after a 416 / bad 206
+        headers = {"Accept-Encoding": "identity"}
+        if existing:
+            headers["Range"] = f"bytes={existing}-"
+        resp = session.get(url, headers=headers, stream=True, timeout=timeout)
+        with contextlib.closing(resp):
+            if resp.status_code == 416 and existing:
+                part.unlink(missing_ok=True)
+                existing, restarted = 0, True
+                continue
+            _check_status(resp)
+            expect_total: int | None = head.length
+            if resp.status_code == 206:
+                m = _CR.match(resp.headers.get("Content-Range", ""))
+                if not m or int(m.group(1)) != existing:
+                    part.unlink(missing_ok=True)
+                    existing, restarted = 0, True
+                    continue
+                if m.group(3) != "*":
+                    expect_total = int(m.group(3))
+                mode = "ab"
+            else:  # 200: full body (server ignored Range, or no Range requested)
+                if existing:
+                    restarted = True
+                existing = 0
+                cl = resp.headers.get("Content-Length")
+                if cl and cl.isdigit():
+                    expect_total = int(cl)
+                mode = "wb"
+            with open(part, mode) as f:
+                for chunk in resp.iter_content(CHUNK):
+                    if stop is not None and stop.is_set():
+                        raise Interrupted()
+                    if not chunk:
+                        continue
+                    f.write(chunk)
+                    if on_bytes:
+                        on_bytes(len(chunk))
+                    if limiter:
+                        limiter.consume(len(chunk))
+            size = part.stat().st_size
+            if expect_total is not None and size < expect_total:
+                raise RetryableHTTP(f"truncated body: {size}/{expect_total} bytes")
+            return DownloadResult(size, existing if mode == "ab" else 0, head.accept_ranges,
+                                  restarted)
+    raise PermanentHTTP("server keeps rejecting Range requests")  # pragma: no cover
+
+
+RETRYABLE_EXC = (
+    RetryableHTTP,
+    requests.ConnectionError,
+    requests.Timeout,
+    requests.exceptions.ChunkedEncodingError,
+)
+
+
+def download_with_retries(
+    session,
+    url: str,
+    part: Path,
+    *,
+    limiter: RateLimiter | None = None,
+    cooldown: Cooldown | None = None,
+    stop: threading.Event | None = None,
+    on_bytes: Callable[[int], None] | None = None,
+    max_retries: int = 6,
+    backoff_base: float = 5.0,
+    backoff_cap: float = 600.0,
+    sleep: Callable[[float], None] | None = None,
+) -> DownloadResult:
+    """``download_attempt`` + shared cool-down and exponential backoff on retryable errors."""
+    stop = stop or threading.Event()
+    sleep = sleep or (lambda s: stop.wait(s))
+    last: Exception | None = None
+    for attempt in range(max_retries + 1):
+        if cooldown:
+            wait = cooldown.remaining()
+            if wait > 0:
+                log.info("cool-down: waiting %.0fs", wait)
+                sleep(wait)
+        if stop.is_set():
+            raise Interrupted()
+        try:
+            return download_attempt(session, url, part, limiter=limiter, stop=stop,
+                                    on_bytes=on_bytes)
+        except RETRYABLE_EXC as e:
+            last = e
+            if attempt == max_retries:
+                break
+            ra = e.retry_after if isinstance(e, RetryableHTTP) else None
+            delay = backoff_delay(attempt, ra, backoff_base, backoff_cap)
+            log.warning("%s: %s; retry %d/%d in %.0fs", part.name, e, attempt + 1, max_retries,
+                        delay)
+            if cooldown and isinstance(e, RetryableHTTP) and ra is not None:
+                cooldown.set(delay)  # server explicitly asked for a pause: all workers honour it
+            sleep(delay)
+    raise RetryableHTTP(f"gave up after {max_retries} retries: {last}")
+
+
+# --------------------------------------------------------------------------------------------
+# ffprobe / ffmpeg
+# --------------------------------------------------------------------------------------------
+
+
+@dataclass
+class Probe:
+    sample_rate: int
+    channels: int
+    codec: str
+    duration_s: float
+
+
+def probe_audio(path: Path) -> Probe:
+    cmd = [
+        "ffprobe", "-v", "error", "-select_streams", "a:0",
+        "-show_entries", "stream=codec_name,sample_rate,channels,duration:format=duration",
+        "-of", "json", str(path),
+    ]
+    out = subprocess.run(cmd, capture_output=True, text=True, check=True).stdout
+    d = json.loads(out)
+    streams = d.get("streams") or []
+    if not streams:
+        raise RuntimeError("no audio stream")
+    s = streams[0]
+    dur = s.get("duration") or d.get("format", {}).get("duration")
+    return Probe(int(s["sample_rate"]), int(s["channels"]), s.get("codec_name", "?"),
+                 float(dur) if dur else 0.0)
+
+
+def extract_flac(video: Path, out: Path, probe: Probe | None = None) -> Probe:
+    """Mono FLAC at the source sample rate (no resampling). Written atomically."""
+    probe = probe or probe_audio(video)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    tmp = out.with_name(out.name + ".tmp")
+    cmd = [
+        "ffmpeg", "-nostdin", "-y", "-v", "error", "-i", str(video),
+        "-vn", "-map", "0:a:0", "-ac", "1", "-ar", str(probe.sample_rate),
+        "-sample_fmt", "s16", "-c:a", "flac", "-f", "flac", str(tmp),
+    ]
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    if r.returncode != 0:
+        tmp.unlink(missing_ok=True)
+        raise RuntimeError(f"ffmpeg failed: {r.stderr.strip()[-500:]}")
+    os.replace(tmp, out)
+    return probe
+
+
+# --------------------------------------------------------------------------------------------
+# Orchestration
+# --------------------------------------------------------------------------------------------
+
+
+@dataclass
+class FetchConfig:
+    media_dir: Path = MEDIA_DIR
+    audio_dir: Path = AUDIO_DIR
+    base_url: str = KARA_MOE_DOWNLOADS
+    workers: int = 2
+    max_mbps: float | None = None
+    keep_video: bool = False
+    retry_failed: bool = False
+    accept_mismatch: bool = False
+    max_retries: int = 6
+    backoff_base: float = 5.0
+    user_agent: str = USER_AGENT
+
+
+def _rel(p: Path) -> str:
+    try:
+        return p.resolve().relative_to(DATA_DIR.resolve()).as_posix()
+    except ValueError:
+        return str(p)
+
+
+class Fetcher:
+    def __init__(
+        self,
+        state: State,
+        cfg: FetchConfig | None = None,
+        *,
+        session_factory: Callable[[], requests.Session] | None = None,
+        extract: Callable[[Path, Path], Probe] = extract_flac,
+        sleep: Callable[[float], None] | None = None,
+        on_bytes: Callable[[int], None] | None = None,
+    ):
+        self.state = state
+        self.cfg = cfg or FetchConfig()
+        self.stop = threading.Event()
+        self.limiter = RateLimiter(self.cfg.max_mbps)
+        self.cooldown = Cooldown()
+        self._tls = threading.local()
+        self._session_factory = session_factory or self._default_session
+        self._extract = extract
+        self._sleep = sleep
+        self._on_bytes = on_bytes
+
+    def _default_session(self) -> requests.Session:
+        s = requests.Session()
+        s.headers["User-Agent"] = self.cfg.user_agent
+        return s
+
+    def session(self):
+        if not hasattr(self._tls, "s"):
+            self._tls.s = self._session_factory()
+        return self._tls.s
+
+    # -- paths ---------------------------------------------------------------------------
+    def url(self, e: Entry) -> str:
+        return f"{self.cfg.base_url}/medias/{quote(e.filename)}"
+
+    def media_path(self, e: Entry) -> Path:
+        return self.cfg.media_dir / e.filename
+
+    def audio_path(self, e: Entry) -> Path:
+        return self.cfg.audio_dir / f"{e.kid}.flac"
+
+    # -- one file ------------------------------------------------------------------------
+    def process(self, e: Entry) -> str:
+        """Bring one kid as far as possible. Returns a short outcome string."""
+        st, kid = self.state, e.kid
+        row = st.get(kid)
+        media, audio = self.media_path(e), self.audio_path(e)
+
+        if row["status"] == EXTRACTED:
+            if audio.exists():
+                return "skipped"
+            st.update(kid, PENDING, audio_path=None)  # audio vanished: redo
+            row = st.get(kid)
+
+        if row["status"] == FAILED:
+            mismatch_ok = (
+                self.cfg.accept_mismatch and (row["error"] or "").startswith("size_mismatch")
+                and media.exists()
+            )
+            if not (self.cfg.retry_failed or mismatch_ok):
+                return "skipped-failed"
+
+        try:
+            have = media.stat().st_size if media.exists() else None
+            if have is not None and (have == e.filesize or self.cfg.accept_mismatch):
+                # Finished earlier (maybe a crash before the DB update): never re-download.
+                st.update(kid, DOWNLOADED, bytes=have, error=None)
+            else:
+                if have is not None:
+                    media.unlink()  # stale/mismatched leftover
+                if not self._download(e, media):
+                    return "failed"
+            return self._extract_audio(e, media, audio)
+        except Interrupted:
+            return "interrupted"
+        except Exception as ex:  # noqa: BLE001 - record, keep going with other files
+            log.exception("%s: unexpected error", kid)
+            self._fail(kid, f"unexpected: {ex!r}")
+            return "failed"
+
+    def _fail(self, kid: str, msg: str, **fields) -> None:
+        log.error("%s: %s", kid, msg)
+        self.state.update(kid, FAILED, error=msg[:500], **fields)
+
+    def _download(self, e: Entry, media: Path) -> bool:
+        st, kid = self.state, e.kid
+        part = media.with_name(media.name + ".part")
+        st.update(kid, DOWNLOADING, error=None)
+        st.bump_attempts(kid)
+        t0 = time.monotonic()
+        try:
+            res = download_with_retries(
+                self.session(), self.url(e), part,
+                limiter=self.limiter, cooldown=self.cooldown, stop=self.stop,
+                on_bytes=self._on_bytes, max_retries=self.cfg.max_retries,
+                backoff_base=self.cfg.backoff_base, sleep=self._sleep,
+            )
+        except Interrupted:
+            raise
+        except PermanentHTTP as ex:
+            self._fail(kid, f"http: {ex}")
+            return False
+        except (*RETRYABLE_EXC,) as ex:
+            self._fail(kid, f"network: {ex}", bytes=part.stat().st_size if part.exists() else 0)
+            return False
+        dt = time.monotonic() - t0
+        if res.range_supported is not None:
+            st.update(kid, range_supported=int(res.range_supported))
+        os.replace(part, media)
+        fetched = res.size - res.resumed_from
+        log.info("%s: %.1f MB in %.1fs (%.2f MB/s)%s", kid, fetched / 1e6, dt,
+                 fetched / 1e6 / max(dt, 1e-6),
+                 f", resumed from {res.resumed_from}" if res.resumed_from else "")
+        if res.size != e.filesize:
+            # Keep the file but do not trust it: KM may have updated the media; record both.
+            self._fail(kid, f"size_mismatch: expected {e.filesize} got {res.size}",
+                       bytes=res.size, download_s=dt)
+            return False
+        st.update(kid, DOWNLOADED, bytes=res.size, download_s=dt, downloaded_at=now_iso())
+        return True
+
+    def _extract_audio(self, e: Entry, media: Path, audio: Path) -> str:
+        st, kid = self.state, e.kid
+        try:
+            probe = self._extract(media, audio)
+        except Exception as ex:  # noqa: BLE001
+            self._fail(kid, f"extract: {ex}")
+            return "failed"
+        st.update(
+            kid, EXTRACTED, audio_path=_rel(audio), sample_rate=probe.sample_rate,
+            channels=probe.channels, codec=probe.codec, duration_s=probe.duration_s,
+            extracted_at=now_iso(), error=None,
+        )
+        if not self.cfg.keep_video:
+            media.unlink(missing_ok=True)
+        return "extracted"
+
+    # -- many files ----------------------------------------------------------------------
+    def run(self, entries: list[Entry]) -> dict[str, int]:
+        self.state.ensure(entries)
+        counts: dict[str, int] = {}
+        pool = ThreadPoolExecutor(max_workers=max(1, self.cfg.workers), thread_name_prefix="dl")
+        futs = [pool.submit(self._guarded, e) for e in entries]
+        try:
+            for f in as_completed(futs):
+                r = f.result()
+                counts[r] = counts.get(r, 0) + 1
+        except KeyboardInterrupt:
+            log.warning("Ctrl-C: stopping after current chunks; partial files are kept (resumable)")
+            self.stop.set()
+            for f in futs:
+                f.cancel()
+            pool.shutdown(wait=True)
+            raise
+        pool.shutdown(wait=True)
+        return counts
+
+    def _guarded(self, e: Entry) -> str:
+        if self.stop.is_set():
+            return "interrupted"
+        return self.process(e)
+
+
+# --------------------------------------------------------------------------------------------
+# CLI
+# --------------------------------------------------------------------------------------------
+
+
+def state_path() -> Path:
+    return MANIFEST_DIR / "fetch_state.sqlite"
+
+
+def load_entries(rels: list[str], base: Path = KMBASE_DIR) -> list[Entry]:
+    out = []
+    for r in rels:
+        e = load_entry(base / r)
+        if e:
+            out.append(e)
+    return out
+
+
+def remaining_bytes(entries: list[Entry], state: State | None) -> tuple[int, int]:
+    """(count, expected bytes) of entries whose audio is not yet extracted."""
+    done = set()
+    if state is not None:
+        done = {r["kid"] for r in state.all() if r["status"] == EXTRACTED}
+    todo = [e for e in entries if e.kid not in done]
+    return len(todo), sum(e.filesize for e in todo)
+
+
+def print_status(state: State) -> None:
+    rows = {r["status"]: r for r in state.summary()}
+    print(f"{'status':<12}{'files':>8}{'on-disk GB':>12}{'expected GB':>13}{'audio hours':>13}")
+    tot_n = 0
+    for s in STATUSES:
+        r = rows.get(s)
+        if not r:
+            continue
+        tot_n += r["n"]
+        print(f"{s:<12}{r['n']:>8}{r['b'] / 1e9:>12.2f}{r['e'] / 1e9:>13.2f}{r['d'] / 3600:>13.2f}")
+    print(f"{'total':<12}{tot_n:>8}")
+    failed = [r for r in state.all() if r["status"] == FAILED]
+    for r in failed[:10]:
+        print(f"  FAILED {r['kid']}: {r['error']} (attempts={r['attempts']})")
+    if len(failed) > 10:
+        print(f"  ... and {len(failed) - 10} more failed")
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
+    p.add_argument("--list", type=Path, default=DATA_DIR / "ja.txt",
+                   help="file of kara.json paths relative to the karaokebase clone")
+    p.add_argument("--limit", type=int, help="first N of the (filtered/sampled) list")
+    p.add_argument("--sample", type=int, help="reproducible random subset of N songs")
+    p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--kids", help="comma-separated kids (restrict/choose songs)")
+    p.add_argument("--workers", type=int, default=2, help="concurrent downloads (default 2)")
+    p.add_argument("--max-mbps", type=float, default=None,
+                   help="total bandwidth cap in megabits/s across workers (default unlimited)")
+    p.add_argument("--keep-video", action="store_true", help="keep the video after extraction")
+    p.add_argument("--retry-failed", action="store_true", help="retry rows marked failed")
+    p.add_argument("--accept-mismatch", action="store_true",
+                   help="accept files whose size differs from kara.json (media updated by KM)")
+    p.add_argument("--dry-run", action="store_true", help="count + expected GB, no network")
+    p.add_argument("--status", action="store_true", help="print summary from SQLite and exit")
+    p.add_argument("-v", "--verbose", action="store_true")
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO,
+                        format="%(asctime)s %(levelname)s %(message)s", datefmt="%H:%M:%S")
+    sp = state_path()
+
+    if args.status:
+        if not sp.exists():
+            print(f"no state file at {sp}")
+            return 0
+        st = State(sp)
+        print_status(st)
+        st.close()
+        return 0
+
+    kids = [k.strip() for k in args.kids.split(",") if k.strip()] if args.kids else None
+    if kids and not args.list.exists():
+        rels = [f"karaokes/{k}.kara.json" for k in kids]
+    else:
+        rels = read_list(args.list)
+    rels = select_kids(rels, kids=kids, sample=args.sample, seed=args.seed, limit=args.limit)
+    entries = load_entries(rels)
+    if not entries:
+        print("nothing selected")
+        return 1
+
+    total = sum(e.filesize for e in entries)
+    st = State(sp) if sp.exists() or not args.dry_run else None
+    n_todo, b_todo = remaining_bytes(entries, st)
+    print(f"selected {len(entries)} songs, {total / 1e9:.2f} GB expected; "
+          f"{n_todo} still to fetch ({b_todo / 1e9:.2f} GB)")
+    if args.dry_run:
+        if st:
+            st.close()
+        return 0
+    if st is None:
+        st = State(sp)
+
+    for tool in ("ffmpeg", "ffprobe"):
+        if not shutil.which(tool):
+            print(f"{tool} not found on PATH")
+            return 2
+
+    cfg = FetchConfig(
+        workers=args.workers, max_mbps=args.max_mbps, keep_video=args.keep_video,
+        retry_failed=args.retry_failed, accept_mismatch=args.accept_mismatch,
+    )
+    bar = tqdm(total=b_todo, unit="B", unit_scale=True, unit_divisor=1000, desc="fetch")
+    lock = threading.Lock()
+
+    def on_bytes(n: int) -> None:
+        with lock:
+            bar.update(n)
+
+    fetcher = Fetcher(st, cfg, on_bytes=on_bytes)
+    try:
+        counts = fetcher.run(entries)
+    except KeyboardInterrupt:
+        bar.close()
+        print("interrupted; re-run the same command to continue")
+        return 130
+    bar.close()
+    print("done:", ", ".join(f"{k}={v}" for k, v in sorted(counts.items())))
+    print_status(st)
+    st.close()
+    return 0 if not counts.get("failed") else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

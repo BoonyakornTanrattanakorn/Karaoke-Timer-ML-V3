@@ -1,0 +1,49 @@
+# Kugiri (区切り)
+
+Coarse-to-fine mora alignment for Japanese karaoke. Design and plan: [proposal.md](proposal.md).
+
+## Setup
+
+```sh
+uv sync
+uv run pytest -q
+```
+
+Data lives in `./data` (git-ignored). Set `KUGIRI_DATA` to put it elsewhere.
+
+## Phase 1 data pipeline
+
+```sh
+# 1. Karaoke Mugen base (metadata + .ass, public git)
+git clone --depth 1 https://gitlab.com/karaokemugen/bases/karaokebase.git "$KUGIRI_DATA/karaokebase"
+
+# 2. Catalogue of Japanese karas -> manifest/catalogue.parquet
+uv run python -m kugiri.data.kmbase --out data/manifest/catalogue.parquet
+
+# 3. List of Japanese kara.json files used by the fetcher
+(cd data/karaokebase && grep -l '"4dcf9614-7914-42aa-99f4-dbce2e059133"' karaokes/*.kara.json) > data/ja.txt
+
+# 4. Download media politely and extract mono FLAC (resumable; state in manifest/fetch_state.sqlite)
+uv run python -m kugiri.data.fetch --list data/ja.txt --sample 200 --seed 0 --workers 2 --max-mbps 40
+uv run python -m kugiri.data.fetch --status
+
+# Surveys
+uv run python scripts/ass_survey.py
+uv run python scripts/mora_survey.py
+```
+
+## Layout
+
+| Path | What |
+|---|---|
+| `src/kugiri/types.py` | Shared data model (Line, Syllable, MoraGroup, KaraMeta) |
+| `src/kugiri/data/ass.py` | `.ass` karaoke parser (`Comment … karaoke` lines are ground truth) |
+| `src/kugiri/data/kmbase.py` | Karaoke Mugen catalogue |
+| `src/kugiri/data/mora.py` | Romaji/kana → phonetic mora (115 tokens) |
+| `src/kugiri/data/fetch.py` | Polite resumable downloader + FLAC extraction |
+| `src/kugiri/eval/metrics.py` | Boundary metrics (T1/T2/T3 from proposal §1a) |
+
+## Licence
+
+Code: TBD. Model weights (later): CC BY-NC-SA 4.0. The Karaoke Mugen database is ODbL and its
+lyrics/timing CC BY-SA 4.0; media and raw karas are never redistributed.
