@@ -270,3 +270,18 @@ def test_build_one_reports_missing_broken_and_cached(tmp_path, monkeypatch):
     feats.mkdir(exist_ok=True)
     (feats / "done.npy").write_bytes(b"x")
     assert F._build_one(("done", "mix", False)) == "cached"
+
+
+def test_second_feature_disk_gets_new_files_and_keeps_old_ones_in_place(tmp_path, monkeypatch):
+    one, two = tmp_path / "one", tmp_path / "two"
+    monkeypatch.setattr(F, "FEATS_DIR", one)
+    monkeypatch.setattr(F, "FEATS_DIR_2", two)
+    old = one / F.TAG / "mix" / "old.npy"
+    old.parent.mkdir(parents=True)
+    old.touch()
+    assert F.feat_path("new", "mix", one) == one / F.TAG / "mix" / "new.npy"  # no second disk
+    two.mkdir()
+    assert F.feat_path("new", "mix", one) == two / F.TAG / "mix" / "new.npy"
+    assert F.feat_path("old", "mix", one) == old
+    other = tmp_path / "other"  # an explicit folder is never redirected
+    assert F.feat_path("new", "mix", other) == other / F.TAG / "mix" / "new.npy"

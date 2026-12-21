@@ -31,11 +31,15 @@ HOP_MS = 5
 VIEWS = ((512, 64), (1024, 64))  # (n_fft, n_mels)
 N_FEAT = sum(m for _, m in VIEWS)
 FEATS_DIR = DATA_DIR / "refine" / "feats"
+FEATS_DIR_2 = DATA_DIR / "refine" / "feats2"  # optional, e.g. a junction to a second disk: new files go there
 TAG = "v1"  # bump when the feature definition changes
 
 
 def feat_path(kid: str, source: str = "mix", feats_dir: Path = FEATS_DIR) -> Path:
-    return Path(feats_dir) / TAG / source / f"{kid}.npy"
+    p = Path(feats_dir) / TAG / source / f"{kid}.npy"
+    if Path(feats_dir) == FEATS_DIR and not p.exists() and FEATS_DIR_2.exists():
+        return FEATS_DIR_2 / TAG / source / p.name
+    return p
 
 
 def log_mel(wav: np.ndarray, sr: int = SR) -> np.ndarray:
