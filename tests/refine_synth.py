@@ -59,7 +59,7 @@ def make_hyp(lines: list[Line], rng: np.random.Generator, sd_ms: float = 40.0, b
 
 
 def make_song(seed: int = 0, kid: str = "syn", n_lines: int = 6, sd_ms: float = 40.0, with_emission: bool = True,
-              with_feats: bool = True) -> tuple[SongData, list[Line], AlignResult]:
+              with_feats: bool = True, gap_hint: bool = True) -> tuple[SongData, list[Line], AlignResult]:
     rng = np.random.default_rng(seed)
     lines = make_lines(rng, n_lines)
     dur_ms = max(s.end_ms for ln in lines for s in ln.syllables) + 2000.0
@@ -71,5 +71,6 @@ def make_song(seed: int = 0, kid: str = "syn", n_lines: int = 6, sd_ms: float = 
         T = int(dur_ms // 20)
         em = rng.random((T, 6)).astype(np.float16)
         em /= em.sum(1, keepdims=True)
-    song = build_song(kid, lines, res, dur_ms=dur_ms, feats=feats, emission_probs=em, frame_ms=20.0, blank=0)
+    song = build_song(kid, lines, res, dur_ms=dur_ms, feats=feats, emission_probs=em, frame_ms=20.0, blank=0,
+                      gap_hint=gap_hint)
     return song, lines, res

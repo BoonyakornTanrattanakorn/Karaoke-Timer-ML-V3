@@ -181,3 +181,78 @@ def test_perturbed_own_time_moves_window_and_bump():
     assert batch.valid[0]
     none = D.make_batch([(song, b)], 32, rng=np.random.default_rng(0), perturb_p=0.0)
     assert none.own[0] == song.center(b)
+
+
+# ------------------------------------------------------------------ gap hint
+
+
+def test_no_hint_structure_hides_gaps_but_keeps_line_structure():
+    song, lines, res = make_song(1, gap_hint=False)
+    hint = C.unit_structure(lines, gap_hint=True)
+    st = song.st
+    assert not st.gap_hint and len(st) == len(hint)
+    # nothing about gaps: no GAP class anywhere, every end is an inner end (1) or a line end (2)
+    assert not (st.cls == C.CLS["GAP"]).any()
+    assert set(np.unique(st.end_kind)) == {1, 2}
+    assert np.array_equal(st.end_kind == 2, hint.end_kind == 2)  # line structure is lyrics, stays visible
+    # but the reference gaps still say which ends are real offsets (training targets only)
+    assert np.array_equal(st.real_end, hint.end_kind > 0)
+    assert np.array_equal(st.ref_start, hint.ref_start) and np.array_equal(st.ref_end, hint.ref_end)
+    # neighbours are the adjacent SUNG syllables
+    k = int(np.flatnonzero(hint.end_kind == 1)[0])  # unit before the gap
+    assert st.cls[k, 3] == st.cls[k + 1, 0]  # next-onset context = onset class of the next unit
+    assert st.cls[k + 1, 2] == st.cls[k, 1]  # and the previous-nucleus context of that unit = this nucleus
+    assert (st.cls[st.first_in_line, 2] == C.CLS["START"]).all()
+
+
+def test_no_hint_boundary_table_has_inner_end_for_every_unit_and_target_mask():
+    song, lines, res = make_song(2, gap_hint=False)
+    st = song.st
+    n_units = len(st)
+    assert len(song) == n_units + n_units  # one onset and one end per unit
+    ok = song.b_ok
+    assert ok[song.b_kind == 0].all()
+    assert ok.sum() == n_units + st.real_end.sum()
+    assert (song.b_kind == 1).sum() == n_units - (st.end_kind == 2).sum()
+    # only real offsets are training items
+    items = D.all_items([song], kinds=(1, 2), only_ok=True)
+    assert len(items) == st.real_end.sum()
+    # an inner end without a reference gap has no label even if its reference lies in the window
+    b = int(np.flatnonzero((song.b_kind == 1) & ~ok)[0])
+    assert not D.make_window(song, b, 64)[6]
+    assert D.make_window(song, int(np.flatnonzero((song.b_kind == 1) & ok)[0]), 64)[6]
+
+
+def test_hint_mode_unchanged_by_real_end_mask():
+    song, _, _ = make_song(3)
+    assert song.st.gap_hint and np.array_equal(song.st.real_end, song.st.end_kind > 0)
+    assert song.b_ok.all()
+
+
+def test_asymmetric_window_geometry_and_label():
+    song, _, _ = make_song(4)
+    b = int(np.flatnonzero(song.b_kind == 2)[1])
+    left, right = 10, 50
+    sig, cls, kind, scal, c5, label, valid, own, tgt = D.make_window(song, b, (left, right))
+    assert sig.shape[1] == left + right + 1
+    assert sig[128 + song.emis.shape[1] + 2].argmax() == left  # own Stage A time sits `left` bins in
+    if valid:
+        assert abs(label.argmax() - ((tgt - c5) / 5 + left)) <= 0.5
+    # int still means symmetric
+    assert D.make_window(song, b, 12)[0].shape[1] == 25
+    assert D.lr_bins(7) == (7, 7) and D.lr_bins((3, 9)) == (3, 9)
+
+
+def test_asymmetric_jitter_keeps_target_inside_window():
+    song, _, _ = make_song(5)
+    items = [(song, b) for b in range(len(song)) if song.b_kind[b] == 2]
+    for seed in range(5):
+        bt = D.make_batch(items, (12, 60), jitter_ms=200, rng=np.random.default_rng(seed))
+        assert bt.valid.all()
+
+
+def test_coverage_asymmetric():
+    song, _, _ = make_song(6, sd_ms=10)
+    wide = D.coverage([song], 300, 2000)
+    assert wide["end_line"] == 1.0
+    assert D.coverage([song], 20, 20)["end_line"] <= wide["end_line"]

@@ -7,6 +7,9 @@ A *boundary* is one thing the refiner moves:
 * kind 2 ``end_line`` end of the last unit of a line.
 
 These are exactly the quantities the metrics score (ends of other units equal the next start).
+Without the gap hint (``SongData.st.gap_hint`` False, see ``classes.py``) kind 1 is the "inner end":
+there is one for EVERY non-final unit (gaps are invisible), but only those whose KM end is a real
+offset (``b_ok``) have a usable target.
 Stage A (NextFire global) gives a centre time for each; the window is ``2K+1`` bins of 5 ms
 around it (``K = half_ms / 5``). Input channels of a window (``[C, L]``):
 
@@ -16,6 +19,10 @@ bump channels: 0 other syllable onsets (Stage A), 1 other scored ends (Stage A),
 boundary's own Stage A time, 3 the other edge of the same syllable (its end for an onset, its start
 for an end). Plus a conditioning vector: boundary kind, token classes (``classes.py``) and a few
 Stage A scalars (distances to own other edge / neighbours in s, CTC confidence, flagged).
+
+A window is ``left`` bins before and ``right`` bins after its centre (``half_bins`` may be an int =
+symmetric, or a ``(left, right)`` tuple): line ends use a longer window on the late side because
+the reference is mostly later than the CTC end.
 
 Training windows are centred at ``stage A time + jitter`` (the bumps keep marking the real Stage A
 time), so the model cannot learn "the answer is the window centre" and sees Stage A errors of
@@ -43,6 +50,13 @@ KIND_NAMES = ("onset", "end_gap", "end_line")
 N_SCALARS = 6
 N_BUMPS = 4
 DEFAULT_HALF_MS = 320
+
+
+def lr_bins(half_bins) -> tuple[int, int]:
+    """int (symmetric) or (left, right) -> (left, right) bins."""
+    if isinstance(half_bins, (tuple, list)):
+        return int(half_bins[0]), int(half_bins[1])
+    return int(half_bins), int(half_bins)
 SCAL_CLIP_MS = 2000.0
 
 
@@ -79,6 +93,7 @@ class SongData:
 
     def _events(self) -> None:
         n = len(self.st)
+        self._b_ok = np.where(self.b_kind == 0, True, self.st.real_end[self.b_unit]) if n else np.zeros(0, dtype=bool)
         self._on_order = np.argsort(self.hyp_start, kind="stable") if n else np.zeros(0, dtype=np.int64)
         self._on_sorted = self.hyp_start[self._on_order]
         sc = np.flatnonzero(self.st.end_kind > 0)
@@ -92,6 +107,11 @@ class SongData:
     def with_times(self, start: np.ndarray, end: np.ndarray) -> "SongData":
         """Same song with other current estimates (second refinement pass)."""
         return replace(self, hyp_start=np.asarray(start, float), hyp_end=np.asarray(end, float))
+
+    @property
+    def b_ok(self) -> np.ndarray:
+        """[n_boundaries] bool: the KM time of the boundary is a real boundary (usable as a target / score)."""
+        return self._b_ok
 
     def center(self, b: int) -> float:
         k = self.b_unit[b]
@@ -119,9 +139,10 @@ def build_song(
     frame_ms: float = 20.0,
     blank: int = 0,
     has_ref: bool = True,
+    gap_hint: bool = True,
 ) -> SongData:
     """Pure constructor (tests use it directly). ValueError if hypotheses and lines disagree."""
-    st = unit_structure(lines)
+    st = unit_structure(lines, gap_hint)
     if len(st) != len(res.hyps):
         raise ValueError(f"{len(res.hyps)} hypotheses for {len(st)} non-gap syllables")
     return SongData(
@@ -145,6 +166,7 @@ def load_song(
     audio_dir: Path | None = None,
     vocals_dir: Path | None = None,
     lines_dur: tuple[list[Line], float] | None = None,
+    gap_hint: bool = True,
 ) -> SongData:
     """Stage A run output + reference + cached features -> SongData. Raises FileNotFoundError /
     ValueError when anything is missing (callers skip the song and say why)."""
@@ -175,7 +197,7 @@ def load_song(
         feats.append(np.load(p, mmap_mode="r"))
     dur_ms = (res.audio_dur_s or dur) * 1000.0
     return build_song(kid, lines, res, dur_ms=dur_ms, feats=feats, emission_probs=em,
-                      frame_ms=float(meta.get("frame_ms", 20.0)), blank=int(meta.get("blank", 0)))
+                      frame_ms=float(meta.get("frame_ms", 20.0)), blank=int(meta.get("blank", 0)), gap_hint=gap_hint)
 
 
 # --------------------------------------------------------------------------------------
@@ -217,7 +239,8 @@ def make_window(song: SongData, b: int, half_bins: int, *, shift_ms: float = 0.0
 
     ``own_ms`` replaces this boundary's Stage A time (training perturbation: pretend Stage A was elsewhere).
     """
-    K, L = half_bins, 2 * half_bins + 1
+    K, Kr = lr_bins(half_bins)
+    L = K + Kr + 1
     k = int(song.b_unit[b])
     kind = int(song.b_kind[b])
     own = song.center(b) if own_ms is None else float(own_ms)
@@ -250,12 +273,12 @@ def make_window(song: SongData, b: int, half_bins: int, *, shift_ms: float = 0.0
         parts.append(em.T)
     bumps = np.zeros((N_BUMPS, L), dtype=np.float32)
     lo = np.searchsorted(song._on_sorted, c5 - K * HOP_MS - 15)
-    hi = np.searchsorted(song._on_sorted, c5 + K * HOP_MS + 15, side="right")
+    hi = np.searchsorted(song._on_sorted, c5 + Kr * HOP_MS + 15, side="right")
     for q in range(lo, hi):
         if song._on_order[q] != k:
             _bump(bumps[0], (song._on_sorted[q] - c5) / HOP_MS + K)
     lo = np.searchsorted(song._end_sorted, c5 - K * HOP_MS - 15)
-    hi = np.searchsorted(song._end_sorted, c5 + K * HOP_MS + 15, side="right")
+    hi = np.searchsorted(song._end_sorted, c5 + Kr * HOP_MS + 15, side="right")
     for q in range(lo, hi):
         if song._end_idx[q] != k:
             _bump(bumps[1], (song._end_sorted[q] - c5) / HOP_MS + K)
@@ -288,7 +311,7 @@ def make_window(song: SongData, b: int, half_bins: int, *, shift_ms: float = 0.0
     tgt = song.target(b) if song.has_ref else float("nan")
     label = np.zeros(L, dtype=np.float32)
     valid = False
-    if song.has_ref:
+    if song.has_ref and song.b_ok[b]:
         pos = (tgt - c5) / HOP_MS + K
         if 0.0 <= pos <= L - 1.0:
             sd = max(sigma_ms / HOP_MS, 0.5)
@@ -311,8 +334,11 @@ def make_batch(items: Sequence[tuple[SongData, int]], half_bins: int, *, jitter_
         if jitter_ms > 0 and rng is not None:
             shift = float(rng.uniform(-jitter_ms, jitter_ms))
             # keep the reference inside the window: otherwise fall back to the unshifted window
-            if song.has_ref and abs(song.target(b) - (base + shift)) > (half_bins - 3) * HOP_MS:
-                shift = 0.0
+            if song.has_ref:  # (inside the window's usable part, 3 bins from either edge)
+                lb, rb = lr_bins(half_bins)
+                rel = song.target(b) - (base + shift)
+                if rel < -(lb - 3) * HOP_MS or rel > (rb - 3) * HOP_MS:
+                    shift = 0.0
         w = make_window(song, b, half_bins, shift_ms=shift, sigma_ms=sigma_ms, rng=rng, augment=augment, vocab=vocab,
                         own_ms=own_ms)
         sigs.append(w[0]); cls.append(w[1]); kinds.append(w[2]); scal.append(w[3]); cen.append(w[4])
@@ -321,8 +347,19 @@ def make_batch(items: Sequence[tuple[SongData, int]], half_bins: int, *, jitter_
                  np.stack(scal), np.array(cen), np.array(own), np.array(tgt), np.stack(lab), np.array(val, dtype=bool))
 
 
-def all_items(songs: Sequence[SongData]) -> list[tuple[int, int]]:
-    return [(i, b) for i, s in enumerate(songs) for b in range(len(s))]
+def all_items(songs: Sequence[SongData], kinds: Sequence[int] | None = None, only_ok: bool = False
+              ) -> list[tuple[int, int]]:
+    """(song index, boundary) pairs, optionally restricted to boundary kinds and to usable targets."""
+    out = []
+    for i, s in enumerate(songs):
+        ok = s.b_ok if only_ok else None
+        for b in range(len(s)):
+            if kinds is not None and int(s.b_kind[b]) not in kinds:
+                continue
+            if ok is not None and not ok[b]:
+                continue
+            out.append((i, b))
+    return out
 
 
 def iter_batches(songs: Sequence[SongData], items: Sequence[tuple[int, int]], batch_size: int, half_bins: int, *,
@@ -379,10 +416,13 @@ def _build(songs, items, ch, half_bins, jitter_ms, sigma_ms, rng, augment, vocab
     return b
 
 
-def coverage(songs: Sequence[SongData], half_ms: float) -> dict[str, float]:
-    """Fraction of boundaries whose reference lies inside the +-half_ms window of the Stage A time."""
+def coverage(songs: Sequence[SongData], half_ms: float, right_ms: float | None = None) -> dict[str, float]:
+    """Fraction of boundaries whose reference lies inside the window of the Stage A time
+    (``half_ms`` each side, or ``half_ms`` early / ``right_ms`` late), minus 3 bins of margin."""
+    right = half_ms if right_ms is None else right_ms
     out: dict[str, float] = {}
     for kd, name in enumerate(KIND_NAMES):
-        e = np.concatenate([np.abs(s.targets() - s.centers())[s.b_kind == kd] for s in songs if s.has_ref] or [np.zeros(0)])
-        out[name] = float(np.mean(e <= half_ms - 3 * HOP_MS)) if e.size else float("nan")
+        e = np.concatenate([(s.targets() - s.centers())[(s.b_kind == kd) & s.b_ok] for s in songs if s.has_ref]
+                           or [np.zeros(0)])
+        out[name] = float(np.mean((e >= -(half_ms - 3 * HOP_MS)) & (e <= right - 3 * HOP_MS))) if e.size else float("nan")
     return out

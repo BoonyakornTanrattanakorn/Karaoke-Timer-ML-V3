@@ -10,6 +10,14 @@ syllable is reduced to a few small classes from its phonetic mora (``kugiri.data
 * ``n_mora`` (0..4): syllables with several mora are held / long
 * context specials for neighbours: ``START`` (first in line), ``GAP`` (a timed pause is next to it),
   ``NONE`` (nothing follows).
+
+Gap hint. KM files carry timed pauses (gap syllables) inside lines; plain lyrics do not. With
+``gap_hint=True`` (the pilot v0 behaviour) the structure exposes them: ``GAP`` neighbour classes and
+``end_kind == 1`` only for ends that a gap follows. With ``gap_hint=False`` nothing about gaps is
+visible: neighbours are the adjacent *sung* syllables, every end that is not a line end has
+``end_kind == 1`` ("inner end"), and the reference gaps only decide which inner ends have a trustworthy
+training target (``real_end``). Line structure (which syllable ends a line) is part of the lyrics and
+stays visible.
 """
 
 from __future__ import annotations
@@ -91,7 +99,9 @@ class UnitStruct:
     """Structure of the non-gap syllables of one song, aligned with ``units_from_lines``.
 
     ``end_kind`` is 0 for an unscored end (KM end = next start), 1 for an end followed by a gap
-    syllable, 2 for the last syllable of a line (the two offset-scored kinds of the metrics).
+    syllable, 2 for the last syllable of a line (the two offset-scored kinds of the metrics). Without
+    the gap hint it is 1 for every inner end and 2 for line ends (never 0), and ``real_end`` marks the
+    ends whose KM time is a real offset (a gap follows, or last in line): only those are training targets.
     ``cls`` is ``[n_units, N_FIELDS]`` int class ids (see module docstring).
     """
 
@@ -102,12 +112,18 @@ class UnitStruct:
     cls: np.ndarray  # [n, N_FIELDS]
     ref_start: np.ndarray  # [n] KM start ms
     ref_end: np.ndarray  # [n] KM end ms
+    real_end: np.ndarray = None  # type: ignore[assignment]  # [n] bool: KM end is a real offset
+    gap_hint: bool = True
+
+    def __post_init__(self) -> None:
+        if self.real_end is None:
+            self.real_end = self.end_kind > 0
 
     def __len__(self) -> int:
         return len(self.line_pos)
 
 
-def unit_structure(lines: list[Line]) -> UnitStruct:
+def unit_structure(lines: list[Line], gap_hint: bool = True) -> UnitStruct:
     rows: list[tuple] = []
     for li, ln in enumerate(lines):
         info = syllable_infos(ln)
@@ -115,29 +131,38 @@ def unit_structure(lines: list[Line]) -> UnitStruct:
         idx = [si for si, s in enumerate(syls) if not s.is_gap]
         for k, si in enumerate(idx):
             cur = info[si]
-            # previous
-            if si == 0:
-                prev = "START"
-            elif syls[si - 1].is_gap:
-                prev = "GAP"
-            else:
-                prev = info[si - 1].nucleus
-            # next
-            if si + 1 >= len(syls):
-                nxt, ek = "NONE", 2
-            elif syls[si + 1].is_gap:
-                nxt, ek = "GAP", 1
-            else:
-                nxt, ek = info[si + 1].onset, 0
-            # the very last non-gap syllable of the line counts as line end even if trailing gaps follow
-            if k == len(idx) - 1:
-                ek = 2
-                nxt = "NONE" if all(s.is_gap for s in syls[si + 1:]) else nxt
+            last = k == len(idx) - 1
+            if gap_hint:
+                # previous
+                if si == 0:
+                    prev = "START"
+                elif syls[si - 1].is_gap:
+                    prev = "GAP"
+                else:
+                    prev = info[si - 1].nucleus
+                # next
+                if si + 1 >= len(syls):
+                    nxt, ek = "NONE", 2
+                elif syls[si + 1].is_gap:
+                    nxt, ek = "GAP", 1
+                else:
+                    nxt, ek = info[si + 1].onset, 0
+                # the very last non-gap syllable of the line counts as line end even if trailing gaps follow
+                if last:
+                    ek = 2
+                    nxt = "NONE" if all(s.is_gap for s in syls[si + 1:]) else nxt
+                real = ek > 0
+            else:  # neighbours are the adjacent SUNG syllables; gaps are invisible
+                prev = "START" if k == 0 else info[idx[k - 1]].nucleus
+                nxt = "NONE" if last else info[idx[k + 1]].onset
+                ek = 2 if last else 1
+                real = last or syls[si + 1].is_gap  # label-side only: is the KM end a real offset?
             rows.append((li, si, ek, k == 0, [CLS[cur.onset], CLS[cur.nucleus], CLS[prev], CLS[nxt], cur.n_mora],
-                         syls[si].start_ms, syls[si].end_ms))
+                         syls[si].start_ms, syls[si].end_ms, real))
     if not rows:
         z = np.zeros(0, dtype=np.int64)
-        return UnitStruct(z, z, z, z.astype(bool), np.zeros((0, N_FIELDS), dtype=np.int64), z, z)
+        return UnitStruct(z, z, z, z.astype(bool), np.zeros((0, N_FIELDS), dtype=np.int64), z, z,
+                          z.astype(bool), gap_hint)
     return UnitStruct(
         np.array([r[0] for r in rows], dtype=np.int64),
         np.array([r[1] for r in rows], dtype=np.int64),
@@ -146,4 +171,6 @@ def unit_structure(lines: list[Line]) -> UnitStruct:
         np.array([r[4] for r in rows], dtype=np.int64),
         np.array([r[5] for r in rows], dtype=np.int64),
         np.array([r[6] for r in rows], dtype=np.int64),
+        np.array([r[7] for r in rows], dtype=bool),
+        gap_hint,
     )

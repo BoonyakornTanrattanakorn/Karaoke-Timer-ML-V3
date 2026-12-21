@@ -3,6 +3,9 @@
 A dilated residual 1D CNN over the window, one small self-attention layer, and a 1x1 conv head
 giving one logit per 5 ms bin. The conditioning vector (boundary kind, token classes, Stage A
 scalars) is embedded and added to the stem output and to every residual block.
+
+The window need not be symmetric: ``n_left`` bins lie before the centre (the Stage A estimate), the other
+``win_bins - 1 - n_left`` after it. Default (None) = symmetric, which is what every v0 checkpoint is.
 """
 
 from __future__ import annotations
@@ -36,11 +39,13 @@ class ResBlock(nn.Module):
 
 class Refiner(nn.Module):
     def __init__(self, c_sig: int, win_bins: int, *, d: int = 128, dilations: Sequence[int] = (1, 2, 4, 8, 16, 1),
-                 heads: int = 4, attn_layers: int = 1, dropout: float = 0.1, n_kinds: int = 3):
+                 heads: int = 4, attn_layers: int = 1, dropout: float = 0.1, n_kinds: int = 3,
+                 n_left: int | None = None):
         super().__init__()
         self.win_bins = win_bins
+        self.n_left = (win_bins - 1) // 2 if n_left is None else int(n_left)
         self.cfg = dict(c_sig=c_sig, win_bins=win_bins, d=d, dilations=list(dilations), heads=heads,
-                        attn_layers=attn_layers, dropout=dropout, n_kinds=n_kinds)
+                        attn_layers=attn_layers, dropout=dropout, n_kinds=n_kinds, n_left=self.n_left)
         emb = 12
         self.kind_emb = nn.Embedding(n_kinds, 16)
         self.cls_emb = nn.ModuleList([nn.Embedding(N_CLASSES if i < N_FIELDS - 1 else 8, emb) for i in range(N_FIELDS)])
@@ -69,18 +74,41 @@ class Refiner(nn.Module):
         return self.head(torch.nn.functional.gelu(self.out_norm(h)))[:, 0]
 
 
+class Ensemble(nn.Module):
+    """Mean of the output distributions of several ``Refiner`` members trained with different seeds.
+
+    ``forward`` returns the log of the averaged softmax, which ``decode_offsets`` turns back into the averaged
+    distribution; window geometry and kinds are the members' (they must agree).
+    """
+
+    def __init__(self, members: Sequence[Refiner]):
+        super().__init__()
+        self.members = nn.ModuleList(members)
+        m0 = members[0]
+        for m in members[1:]:
+            if (m.win_bins, m.n_left) != (m0.win_bins, m0.n_left):
+                raise ValueError("ensemble members must share the window geometry")
+        self.win_bins, self.n_left = m0.win_bins, m0.n_left
+
+    def forward(self, sig, cls, kind, scal):
+        p = torch.stack([torch.softmax(m(sig, cls, kind, scal).float(), dim=1) for m in self.members]).mean(0)
+        return torch.log(p.clamp(min=1e-12))
+
+
 def n_params(m: nn.Module) -> int:
     return sum(p.numel() for p in m.parameters())
 
 
-def decode_offsets(logits: torch.Tensor, mode: str = "median", q: float = 0.5) -> torch.Tensor:
+def decode_offsets(logits: torch.Tensor, mode: str = "median", q: float = 0.5, n_left: int | None = None
+                   ) -> torch.Tensor:
     """Logits [B,L] -> offset from the window centre in bins (float, may be fractional).
+    ``n_left``: index of the centre bin (default: the middle of a symmetric window).
 
     ``argmax`` mode; ``mean`` expected value; ``median`` (default) = quantile ``q`` of the predicted
     distribution (linear interpolation inside a bin), the MAE-optimal point estimate; q < 0.5 leans early.
     """
     B, L = logits.shape
-    K = (L - 1) // 2
+    K = (L - 1) // 2 if n_left is None else n_left
     p = torch.softmax(logits.float(), dim=1)
     if mode == "argmax":
         return p.argmax(dim=1).float() - K

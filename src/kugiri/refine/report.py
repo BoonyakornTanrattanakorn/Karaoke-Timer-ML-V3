@@ -89,6 +89,16 @@ def _pooled(scores: dict[str, SongScore], ks: list[str], stat: str) -> float:
         return float((on <= int(stat.rsplit("_", 1)[1])).mean())
     if stat == "line_end_mae":
         return float(np.abs(_cat(scores, ks, "line_end_err")).mean())
+    if stat == "line_end_p95":
+        return float(np.percentile(np.abs(_cat(scores, ks, "line_end_err")), 95))
+    if stat.startswith("line_end_hit_"):
+        return float((np.abs(_cat(scores, ks, "line_end_err")) <= int(stat.rsplit("_", 1)[1])).mean())
+    if stat == "offset_mae_gap":
+        m = _cat(scores, ks, "offset_mask").astype(bool)
+        return float(np.abs(_cat(scores, ks, "offset_err"))[m].mean())
+    if stat.startswith("both_hit_all_"):
+        off = np.abs(_cat(scores, ks, "offset_err"))
+        return float((np.maximum(on, off) <= int(stat.rsplit("_", 1)[1])).mean())
     if stat == "both_hit_gap_100":
         m = _cat(scores, ks, "offset_mask").astype(bool)
         off = np.abs(_cat(scores, ks, "offset_err"))
@@ -99,6 +109,9 @@ def _pooled(scores: dict[str, SongScore], ks: list[str], stat: str) -> float:
 STATS = [("onset MAE (ms)", "onset_mae", False), ("onset hit ≤50 ms", "onset_hit_50", True),
          ("onset hit ≤100 ms", "onset_hit_100", True), ("line-end MAE (ms)", "line_end_mae", False),
          ("both-ends ≤100 ms (gap/line-end units)", "both_hit_gap_100", True)]
+STATS_LINE = [("line-end P95 (ms)", "line_end_p95", False), ("line-end hit ≤100 ms", "line_end_hit_100", True),
+              ("line-end hit ≤200 ms", "line_end_hit_200", True),
+              ("pre-gap + line-end MAE (ms)", "offset_mae_gap", False)]
 
 
 def paired_bootstrap(a: dict[str, SongScore], b: dict[str, SongScore], kids: list[str], stat: str,
@@ -118,18 +131,23 @@ def _fmt_delta(d: float, pct: bool) -> str:
     return f"{100 * d:+.1f} pp" if pct else f"{d:+.1f}"
 
 
-def comparison_md(labels: list[str], scored: list[dict[str, SongScore]], kids: list[str]) -> list[str]:
-    """Song-level paired comparisons: Stage B vs the bias baseline (primary) and vs Stage A."""
+def comparison_md(labels: list[str], scored: list[dict[str, SongScore]], kids: list[str],
+                  compare: list[int] | None = None, extra_stats: bool = False) -> list[str]:
+    """Song-level paired comparisons of the last run: vs the bias baseline (primary) and vs Stage A, or,
+    with ``compare`` (indices into ``labels``), vs exactly those runs."""
     out: list[str] = []
     b = scored[-1]
-    pairs = [(len(scored) - 2, "bias-corrected Stage A")] if len(scored) >= 3 else []
-    pairs.append((0, "Stage A"))
+    if compare is not None:
+        pairs = [(i, labels[i]) for i in compare]
+    else:
+        pairs = [(len(scored) - 2, "bias-corrected Stage A")] if len(scored) >= 3 else []
+        pairs.append((0, "Stage A"))
     for ia, nm in pairs:
         a = scored[ia]
         out += ["", f"**{labels[-1]} − {labels[ia]}** ({nm}), pooled over {len(kids)} songs, paired song-level bootstrap "
-                    f"(2000 resamples of songs) 95% CI; negative MAE / positive hit-rate delta = Stage B better:", "",
+                    f"(2000 resamples of songs) 95% CI; negative MAE / positive hit-rate delta = {labels[-1]} better:", "",
                 "| metric | delta | 95% CI |", "|---|---:|---:|"]
-        for label, st, pct in STATS:
+        for label, st, pct in STATS + (STATS_LINE if extra_stats else []):
             d, lo, hi = paired_bootstrap(a, b, kids, st)
             out.append(f"| {label} | {_fmt_delta(d, pct)} | [{_fmt_delta(lo, pct)}, {_fmt_delta(hi, pct)}] |")
         for st, nm2, lower_better in (("onset_mae", "onset MAE", True), ("line_end_mae", "line-end MAE", True)):
@@ -157,13 +175,33 @@ def split_kids(splits_file: Path) -> dict[str, list[str]]:
     return out
 
 
+def line_end_table(labels: list[str], scored: list[dict[str, SongScore]], kids: list[str]) -> str:
+    """Pooled line-end error distribution (err = hyp − ref, ms, + = late) per run."""
+    rows = [("n line ends", lambda e: f"{e.size}"), ("MAE (ms)", lambda e: f"{np.abs(e).mean():.1f}"),
+            ("median |err| (ms)", lambda e: f"{np.median(np.abs(e)):.0f}"),
+            ("P90 |err| (ms)", lambda e: f"{np.percentile(np.abs(e), 90):.0f}"),
+            ("P95 |err| (ms)", lambda e: f"{np.percentile(np.abs(e), 95):.0f}"),
+            ("hit ≤100 ms", lambda e: f"{(np.abs(e) <= 100).mean():.1%}"),
+            ("hit ≤200 ms", lambda e: f"{(np.abs(e) <= 200).mean():.1%}"),
+            ("|err| > 480 ms", lambda e: f"{(np.abs(e) > 480).mean():.1%}"),
+            ("bias (ms)", lambda e: f"{e.mean():.1f}"),
+            ("too early (err < −480)", lambda e: f"{(e < -480).mean():.1%}"),
+            ("too late (err > +480)", lambda e: f"{(e > 480).mean():.1%}")]
+    errs = [np.concatenate([s[k].line_end_err for k in kids]) for s in scored]
+    out = ["| line ends | " + " | ".join(labels) + " |", "|---|" + "---:|" * len(labels)]
+    for name, f in rows:
+        out.append(f"| {name} | " + " | ".join(f(e) for e in errs) + " |")
+    return "\n".join(out)
+
+
 def build_report(run_names: list[str], labels: list[str], splits: list[str], runs_dir: Path, splits_file: Path,
-                 kmbase: Path) -> str:
+                 kmbase: Path, *, compare: list[int] | None = None, title: str | None = None,
+                 extra_stats: bool = False) -> str:
     runs = [runs_dir / n for n in run_names]
     by_split = split_kids(splits_file)
     scored = [score_run(r, sum((by_split.get(s, []) for s in splits), []), kmbase) for r in runs]
     cfgs = [json.loads((r / "run_config.json").read_text(encoding="utf-8")) for r in runs]
-    md = ["# Coarse-to-fine pilot: Stage A vs constant-bias vs Stage B", ""]
+    md = [f"# {title or 'Coarse-to-fine pilot: Stage A vs constant-bias vs Stage B'}", ""]
     for n, l, c in zip(run_names, labels, cfgs):
         extra = {k: c[k] for k in ("method", "iters", "decode", "quantile", "monotone") if k in c}
         md.append(f"- **{l}**: run `{n}`, model `{c.get('model')}`" + (f", {extra}" if extra else ""))
@@ -179,8 +217,10 @@ def build_report(run_names: list[str], labels: list[str], splits: list[str], run
             md.append("(no songs scored in every run)")
             continue
         md.append(table(labels, scored, common))
+        if extra_stats:
+            md += ["", line_end_table(labels, scored, common)]
         if sp == "test" and len(scored) >= 2:
-            md += comparison_md(labels, scored, common)
+            md += comparison_md(labels, scored, common, compare, extra_stats)
     return "\n".join(md) + "\n"
 
 
@@ -193,11 +233,16 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--runs-dir", type=Path, default=DATA_DIR / "runs")
     ap.add_argument("--kmbase", type=Path, default=KMBASE_DIR)
     ap.add_argument("--out", type=Path, default=None)
+    ap.add_argument("--compare-to", nargs="+", type=int, default=None,
+                    help="0-based indices of the runs the last run is compared with (default: bias baseline + Stage A)")
+    ap.add_argument("--title", default=None)
+    ap.add_argument("--extra-stats", action="store_true", help="add the line-end distribution table and more CI rows")
     a = ap.parse_args(argv)
     labels = a.labels or a.runs
     if len(labels) != len(a.runs):
         ap.error("--labels must match --runs")
-    md = build_report(a.runs, labels, a.splits.split(","), a.runs_dir, a.splits_file, a.kmbase)
+    md = build_report(a.runs, labels, a.splits.split(","), a.runs_dir, a.splits_file, a.kmbase, compare=a.compare_to,
+                      title=a.title, extra_stats=a.extra_stats)
     print(md)
     if a.out:
         a.out.parent.mkdir(parents=True, exist_ok=True)

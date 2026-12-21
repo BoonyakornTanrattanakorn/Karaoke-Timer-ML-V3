@@ -144,3 +144,117 @@ def test_report_three_way_has_bias_pair_ci_and_per_song_table(tmp_path):
     assert "Stage B − Bias** (bias-corrected Stage A)" in md and "Stage B − Stage A**" in md
     assert "1 worse" in md  # D (-50) is worse than the exact bias (-70) on onset MAE
     assert f"| {KID[:8]} | 70 / 70 | 0 / 0 | 20 / 20 |" in md
+
+
+def test_report_compare_to_and_line_end_table(tmp_path):
+    import pyarrow as pa
+
+    base, audio, run = _stage_a_run(tmp_path)
+    for name, b in (("C", -70.0), ("D", -50.0)):
+        p = tmp_path / f"{name}.json"
+        p.write_text(json.dumps({"onset": b, "end_gap": b, "end_line": b}))
+        I.refine_run(run, tmp_path / "runs" / name, [KID], method="bias", bias_path=p, kmbase=base)
+    splits = tmp_path / "splits.parquet"
+    pq.write_table(pa.Table.from_pylist([{"kid": KID, "split": "test"}]), splits)
+    md = RP.build_report(["A", "C", "D"], ["Stage A", "v0", "v1"], ["test"], tmp_path / "runs", splits, base,
+                         compare=[1], title="T", extra_stats=True)
+    assert md.startswith("# T")
+    assert "**v1 − v0**" in md and "**v1 − Stage A**" not in md
+    assert "| line ends | Stage A | v0 | v1 |" in md and "| MAE (ms) | 70.0 | 0.0 | 20.0 |" in md
+    assert "line-end hit ≤100 ms" in md and "pre-gap + line-end MAE (ms)" in md
+
+
+def test_refine_run_with_end_model_no_hint_end_to_end(tmp_path):
+    base, audio, run = _stage_a_run(tmp_path)
+    feats = tmp_path / "feats"
+    c_sig = 128 + 4 + D.N_BUMPS + 1
+    on_m = Refiner(c_sig=c_sig, win_bins=33, d=32)
+    on_m.kinds = (0,)
+    end_m = Refiner(c_sig=c_sig, win_bins=65, d=32, n_left=10)
+    end_m.kinds = (1, 2)
+    ck = {"sources": ["mix"], "train_cfg": {"gap_hint": False}, "kinds": [0]}
+    eck = {"train_cfg": {"gap_hint": False}, "kinds": [1, 2], "infer": {"q": 0.5, "line_clip_ms": 250.0}}
+    agg = I.refine_run(run, tmp_path / "runs" / "N", [KID], method="model", device="cpu", kmbase=base,
+                       feats_dir=feats, audio_dir=audio, loaded_model=(on_m, ck), model_path=None,
+                       end_model_path=None)
+    cfg = json.loads((tmp_path / "runs" / "N" / "run_config.json").read_text())
+    assert cfg["gap_hint"] is False and cfg["end_model"] is False  # no end model given -> onsets only
+    assert agg["n_completed"] == 1
+    # end model checkpoint on disk, referenced from the onset checkpoint
+    import torch as T
+
+    mdir = tmp_path / "m"
+    mdir.mkdir()
+    T.save({"state": end_m.state_dict(), "model_cfg": end_m.cfg, "kinds": [1, 2], **eck}, mdir / "end_model.pt")
+    T.save({"state": on_m.state_dict(), "model_cfg": on_m.cfg, **ck, "end_model": "end_model.pt"}, mdir / "model.pt")
+    agg = I.refine_run(run, tmp_path / "runs" / "N2", [KID], method="model", device="cpu", kmbase=base,
+                       feats_dir=feats, audio_dir=audio, model_path=mdir / "model.pt")
+    cfg = json.loads((tmp_path / "runs" / "N2" / "run_config.json").read_text())
+    assert cfg["gap_hint"] is False and cfg["end_model"] is True and cfg["line_clip_ms"] == 250.0
+    out = load_result(tmp_path / "runs" / "N2" / f"{KID}.json")
+    assert len(out.hyps) == 5 and all(h.end_ms >= h.start_ms for h in out.hyps)
+    # mismatched hint settings between the two heads are refused
+    T.save({"state": end_m.state_dict(), "model_cfg": end_m.cfg, "kinds": [1, 2], "train_cfg": {"gap_hint": True}},
+           mdir / "end_model.pt")
+    with pytest.raises(ValueError, match="gap-hint"):
+        I.refine_run(run, tmp_path / "runs" / "N3", [KID], method="model", device="cpu", kmbase=base,
+                     feats_dir=feats, audio_dir=audio, model_path=mdir / "model.pt")
+
+
+def test_train_cli_merge_and_tune(tmp_path, monkeypatch):
+    """End-to-end test for ``kugiri.refine.train --merge`` (seed ensemble + val re-tuning)."""
+    import pyarrow as pa
+
+    from kugiri.refine import train as TR
+
+    base, audio, run = _stage_a_run(tmp_path)
+    splits = tmp_path / "splits.parquet"
+    pq.write_table(pa.Table.from_pylist([{"kid": KID, "split": "val", "usable": True}]), splits)
+    c_sig = 128 + 4 + D.N_BUMPS + 1
+    m1 = Refiner(c_sig=c_sig, win_bins=33, d=32)
+    m2 = Refiner(c_sig=c_sig, win_bins=33, d=32)
+    ck_dir = tmp_path / "ckpts"
+    ck_dir.mkdir()
+    p1, p2 = ck_dir / "s0.pt", ck_dir / "s1.pt"
+    common = {"model_cfg": m1.cfg, "decode": "median", "sources": ["mix"], "kinds": [0, 1, 2]}
+    torch.save({**common, "state": m1.state_dict(), "train_cfg": {"gap_hint": False, "seed": 0}}, p1)
+    torch.save({**common, "state": m2.state_dict(), "train_cfg": {"gap_hint": False, "seed": 1}}, p2)
+
+    # load_song needs audio_dir/feats_dir for the synthetic KID
+    real_load_song = TR.load_song
+
+    def _patched_load_song(kid, run_dir, **kw):
+        kw.setdefault("feats_dir", tmp_path / "feats")
+        kw.setdefault("audio_dir", audio)
+        return real_load_song(kid, run_dir, **kw)
+
+    monkeypatch.setattr(TR, "load_song", _patched_load_song)
+    monkeypatch.setattr(TR, "lower_priority", lambda: None)
+
+    out_dir = tmp_path / "ens"
+    rc = TR.main([
+        "--run-name", "A",
+        "--runs-dir", str(tmp_path / "runs"),
+        "--splits-file", str(splits),
+        "--kmbase", str(base),
+        "--device", "cpu",
+        "--half-ms", "120",
+        "--no-gap-hint",
+        "--merge", str(p1), str(p2),
+        "--out", str(out_dir),
+    ])
+    assert rc == 0
+    assert (out_dir / "model.pt").exists()
+    assert (out_dir / "infer_config.json").exists()
+    ck = torch.load(out_dir / "model.pt", map_location="cpu", weights_only=False)
+    assert len(ck["members"]) == 2 and ck["seeds"] == [0, 1]
+    assert set(ck["infer"]) == {"decode", "iters", "monotone"}
+    cfg = json.loads((out_dir / "infer_config.json").read_text(encoding="utf-8"))
+    assert "table" in cfg and cfg["decode"] == ck["infer"]["decode"]
+    # merged ensemble runs through load_model and refine_run
+    agg = I.refine_run(run, tmp_path / "runs" / "ENS", [KID], method="model", device="cpu", kmbase=base,
+                       feats_dir=tmp_path / "feats", audio_dir=audio, model_path=out_dir / "model.pt")
+    assert agg["n_completed"] == 1
+    out_cfg = json.loads((tmp_path / "runs" / "ENS" / "run_config.json").read_text(encoding="utf-8"))
+    assert out_cfg["gap_hint"] is False
+
