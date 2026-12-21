@@ -18,6 +18,7 @@ Layout of ``data/runs/<run_name>/``:
 emissions of an earlier run on CPU instead of running the model, ``--reflag`` re-applies the line flag model to
 cached hypotheses of a robust run (no re-alignment).
 ``--shard I/N`` processes every N-th kid, so N processes can fill one run dir (they take turns on the GPU).
+On one GPU prefer ``--threads 4`` in a single process: processes lose most of their time swapping GPU memory.
 A shard writes ``scores.shard_I.parquet``; rerun without ``--shard`` afterwards for the full scores and summary.
 Hypothesis ends are snapped to the next syllable start (yohane's ``make_ass`` convention) unless
 ``--no-snap``; the gap-only / line-end metrics are the meaningful offset numbers.
@@ -29,6 +30,7 @@ import argparse
 import json
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -151,6 +153,7 @@ def run(
     emissions_from: Path | None = None,
     reflag: bool = False,
     shard: tuple[int, int] | None = None,
+    threads: int = 1,
 ) -> dict:
     """Process ``kids`` (resumable) and return ``aggregate()`` output. ``align_fn``/``emitter`` are for tests.
     ``emissions_from``: decode the cached emissions of that run dir instead of running the model."""
@@ -173,11 +176,11 @@ def run(
         align_fn = cached_emission_align_fn(Path(emissions_from))
     align_fn = align_fn or nextfire.align_song
     if emitter is None and align_fn is nextfire.align_song:
-        emitter = nextfire.NextFireEmitter(device, gpu_lock=run_dir / "gpu.lock" if shard else None)
+        alone = shard is None or shard[1] == 1
+        emitter = nextfire.NextFireEmitter(device, gpu_lock=None if alone else run_dir / "gpu.lock",
+                                           keep_memory=alone)
 
-    scores, extra = [], {}
-    for n, kid in enumerate(kids, 1):
-        t0 = time.perf_counter()
+    def one(kid: str):
         err = ""
         res: AlignResult | None = None
         try:
@@ -206,7 +209,6 @@ def run(
                     save_result(res, cache)
                 write_ass(run_dir / f"{kid}.hyp.ass", lines, res, snap)
             sc = score_one(kid, lines, res, res.audio_dur_s or dur, snap)
-            extra[kid] = res
             if show:
                 _show(lines, res, show)
             msg = f"{'cached' if cached else f'{res.elapsed_s:.1f}s'}"
@@ -218,8 +220,18 @@ def run(
             err = f"{type(e).__name__}: {e}"
             sc = score_song([], [], song_id=kid)
             msg = f"SKIPPED {err}"
-        scores.append((sc, err))
-        print(f"[{n}/{len(kids)}] {kid} {msg}", flush=True)
+        return sc, err, res, msg
+
+    scores, extra = [], {}
+    pool = ThreadPoolExecutor(threads)
+    try:
+        for n, (kid, (sc, err, res, msg)) in enumerate(zip(kids, pool.map(one, kids)), 1):
+            if res is not None and not err:
+                extra[kid] = res
+            scores.append((sc, err))
+            print(f"[{n}/{len(kids)}] {kid} {msg}", flush=True)
+    finally:
+        pool.shutdown(cancel_futures=True)
 
     agg = aggregate([s for s, _ in scores])
     rows = []
@@ -301,6 +313,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--reflag", action="store_true", help="re-apply the line flag model to cached results (robust)")
     ap.add_argument("--show", type=int, default=0, help="print N lines per song: syllable[ref|hyp start s]")
     ap.add_argument("--shard", type=parse_shard, default=None, metavar="I/N", help="every N-th kid from the I-th (0-based)")
+    ap.add_argument("--threads", type=int, default=1,
+                    help="songs in progress at once; reading and decoding overlap, the GPU still does one at a time")
     a = ap.parse_args(argv)
     for stream in (sys.stdout, sys.stderr):  # a redirected Windows console is cp1252
         if hasattr(stream, "reconfigure"):
@@ -313,7 +327,7 @@ def main(argv: list[str] | None = None) -> int:
     agg = run(
         kids, a.runs_dir / a.run_name, mode=a.mode, audio_source=a.audio_source, device=a.device,
         snap=not a.no_snap, margin_ms=a.margin_ms, chunk_s=a.chunk_s, save_emissions=a.save_emissions,
-        show=a.show, emissions_from=a.emissions_from, reflag=a.reflag, shard=a.shard,
+        show=a.show, emissions_from=a.emissions_from, reflag=a.reflag, shard=a.shard, threads=a.threads,
     )
     print(format_table(agg))
     return 0

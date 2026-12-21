@@ -168,3 +168,19 @@ def test_shards_cover_all_kids_and_keep_scores_apart(tmp_path):
     got = [pq.read_table(d / f"scores.shard_{i}.parquet").column("kid").to_pylist() for i in range(2)]
     assert got == [kids[0::2], kids[1::2]]
     assert not (d / "scores.parquet").exists()
+
+
+def test_threads_give_the_same_scores_in_the_same_order(tmp_path):
+    import pyarrow.parquet as pq
+
+    kids = [f"kid{i}" for i in range(9)]
+    make_base(tmp_path, kids[:-1])
+    rows = []
+    for threads in (1, 4):
+        d = tmp_path / f"t{threads}"
+        do_run(tmp_path, tmp_path / "base", tmp_path / "audio", FakeAligner(60), kids=[*kids[:4], "nope", *kids[4:]],
+               name=d.name, threads=threads)
+        found = list(tmp_path.rglob(f"{d.name}/scores.parquet"))
+        rows.append(pq.read_table(found[0]).select(["kid", "error", "onset_mae"]).to_pylist())
+    assert [r["kid"] for r in rows[1]] == [*kids[:4], "nope", *kids[4:]]
+    assert repr(rows[0]) == repr(rows[1])

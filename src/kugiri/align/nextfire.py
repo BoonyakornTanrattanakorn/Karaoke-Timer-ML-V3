@@ -42,13 +42,13 @@ Emissions (``emission`` arrays, log-probabilities, shape ``[T, V]``, 20 ms frame
 
 from __future__ import annotations
 
-import contextlib
 import functools
 import importlib
 import logging
 import math
 import os
 import re
+import threading
 import time
 import unicodedata
 from collections.abc import Callable
@@ -131,21 +131,32 @@ def load_audio_16k(path: str | Path) -> np.ndarray:
 
 
 class NextFireEmitter:
-    """Callable ``wav16 (float32 [N]) -> log-probs float32 [T, V]``; model loaded lazily.
+    """Callable ``wav16 (float32 [N]) -> log-probs float32 [T, V]``; model loaded lazily. Threads may share one:
+    the model runs for one of them at a time.
 
     ``gpu_lock``: lock file shared by parallel processes, so only one runs the model at a time (two long
-    songs together do not fit in 8 GB)."""
+    songs together do not fit in 8 GB).
 
-    def __init__(self, device: str | None = None, model_id: str = MODEL_ID, gpu_lock: str | Path | None = None):
+    ``keep_memory``: hold on to GPU memory between songs, up to ``SPARE_VRAM`` below the card's size, instead of
+    freeing it after each one, which takes longer than the model itself. For a process that has the GPU to itself."""
+
+    SPARE_VRAM = 2 * 2**30  # left for the desktop
+    ROOMY_S = 300.0  # longer songs get the whole, freshly freed card: short of memory, the GPU library switches
+    # to other algorithms and a few times come out differently
+
+    def __init__(self, device: str | None = None, model_id: str = MODEL_ID, gpu_lock: str | Path | None = None,
+                 keep_memory: bool = False):
         import torch
 
         if gpu_lock is None:
-            self._lock: Any = contextlib.nullcontext()
+            self._lock: Any = threading.RLock()
         else:
             from filelock import FileLock
 
             self._lock = FileLock(str(gpu_lock))
 
+        self.keep_memory = keep_memory
+        self._load_lock = threading.Lock()
         self.model_id = model_id
         self.device = device or ("cuda" if torch.cuda.is_available() else "cpu")
         self._model = None
@@ -172,21 +183,41 @@ class NextFireEmitter:
     def __call__(self, wav16: np.ndarray) -> np.ndarray:
         import torch
 
-        self._load()
+        with self._load_lock:
+            self._load()
         inputs = self._processor(audio=wav16, sampling_rate=SAMPLE_RATE, return_tensors="pt")
         inputs = {k: v.half() if self.half and v.is_floating_point() else v for k, v in inputs.items()}
         with self._lock:
+            if not (self.half and self.keep_memory):
+                try:
+                    return self._forward(inputs)
+                finally:
+                    # Songs of different lengths otherwise pile up reserved blocks until they spill into shared
+                    # memory (several times slower), and the next process needs the room.
+                    if self.half:
+                        torch.cuda.empty_cache()
+            # Under a limit, PyTorch reuses its reserved blocks and frees them only when it runs into the limit.
+            index = torch.device(self.device).index or 0  # these calls refuse a plain "cuda"
+            total = torch.cuda.get_device_properties(index).total_memory
+            torch.cuda.set_per_process_memory_fraction(max(0.5, 1 - self.SPARE_VRAM / total), index)
+            if len(wav16) <= self.ROOMY_S * SAMPLE_RATE:
+                try:
+                    return self._forward(inputs)
+                except torch.cuda.OutOfMemoryError:
+                    pass  # retried outside the handler: the exception keeps the failed attempt's tensors alive
+            torch.cuda.empty_cache()
+            torch.cuda.set_per_process_memory_fraction(1.0, index)
             try:
-                with torch.inference_mode():
-                    logits = self._model(**{k: v.to(self.device) for k, v in inputs.items()}).logits.float()
-                    out = torch.nn.functional.log_softmax(logits, dim=-1)[0].float().cpu().numpy()
-                    del logits
+                return self._forward(inputs)
             finally:
-                # Songs of different lengths otherwise pile up reserved blocks until they spill into shared
-                # memory (several times slower), and the next process needs the room.
-                if self.half:
-                    torch.cuda.empty_cache()
-        return out
+                torch.cuda.empty_cache()
+
+    def _forward(self, inputs: dict[str, Any]) -> np.ndarray:
+        import torch
+
+        with torch.inference_mode():
+            logits = self._model(**{k: v.to(self.device) for k, v in inputs.items()}).logits.float()
+            return torch.nn.functional.log_softmax(logits, dim=-1)[0].float().cpu().numpy()
 
 
 def emit_chunked(

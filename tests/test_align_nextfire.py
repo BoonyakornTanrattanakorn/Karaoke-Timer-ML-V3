@@ -201,3 +201,30 @@ def test_failed_yohane_import_is_tried_only_once(monkeypatch):
     finally:
         nf._yohane.cache_clear()
     assert calls == ["yohane.lyrics"]
+
+
+def test_keep_memory_frees_only_for_a_song_that_does_not_fit(monkeypatch):
+    import types
+
+    import torch
+
+    log = []
+    monkeypatch.setattr(torch.cuda, "empty_cache", lambda: log.append("free"))
+    monkeypatch.setattr(torch.cuda, "get_device_properties", lambda d: types.SimpleNamespace(total_memory=8 * 2**30))
+    monkeypatch.setattr(torch.cuda, "set_per_process_memory_fraction", lambda f, d: log.append(f))
+    em = nf.NextFireEmitter("cuda", keep_memory=True)
+    em.half, em._model = True, object()
+    em._processor = lambda audio, **kw: {"x": torch.from_numpy(audio)}
+
+    def forward(inputs):
+        if len(inputs["x"]) > 5 and log[-1] != 1.0:
+            raise torch.cuda.OutOfMemoryError("full")
+        return inputs["x"].numpy()
+
+    monkeypatch.setattr(em, "_forward", forward)
+    assert len(em(np.zeros(3, np.float32))) == 3 and log == [0.75]
+    log.clear()
+    assert len(em(np.zeros(9, np.float32))) == 9 and log == [0.75, "free", 1.0, "free"]
+    log.clear()  # a long song goes straight to the whole card
+    monkeypatch.setattr(em, "ROOMY_S", 2 / nf.SAMPLE_RATE)
+    assert len(em(np.zeros(3, np.float32))) == 3 and log == [0.75, "free", 1.0, "free"]
