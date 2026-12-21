@@ -72,10 +72,10 @@ def run_stage_a(wav: str | Path, lines: list[Line], *, device: str | None = None
     from kugiri.align import nextfire
 
     emitter = emitter or nextfire.NextFireEmitter(device)
-    if hasattr(emitter, "keep_layers"):  # spares the joint boundary model a second run of the speech model
+    if hasattr(emitter, "keep"):  # spares the joint boundary model a second run of the speech model
         from kugiri.joint.ssl import LAYERS
 
-        emitter.keep_layers = LAYERS
+        emitter.keep(LAYERS)
     res, emission = nextfire.align_song(wav, lines, emitter, mode="robust", kid=kid, audio_source="mix")
     if res.uses_reference_times:  # cannot happen in robust mode; guard the "never use reference times" rule
         raise RuntimeError("Stage A used reference times")

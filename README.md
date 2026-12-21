@@ -2,6 +2,36 @@
 
 Coarse-to-fine mora alignment for Japanese karaoke. Design and plan: [proposal.md](proposal.md).
 
+## Make a karaoke file (for users)
+
+You need a Windows PC, a song (any audio or video file) and its lyrics. Nothing else has to be installed.
+
+1. Get this folder onto your PC and **double-click `Kugiri.cmd`**.
+2. The first time, it installs `uv` (a small tool, for your Windows account only, no administrator rights) and then
+   the program's parts. This is a **big download, about 2.3 GB** (mostly PyTorch, the AI library), plus a few dozen MB
+   for `uv` and Python. A black window shows the progress; leave it open. It closes by itself when Kugiri opens.
+3. Kugiri's window then downloads its models **once, about 1.4 GB more**: the listening model (1.26 GB), ffmpeg
+   (109 MB, skipped if you already have it) and, when it is published, the fine-timing model (about 12 MB).
+   Progress is shown; Cancel keeps what was downloaded, and the next start continues from there.
+   After that, Kugiri works without internet. In total plan on about **3.7 GB of downloads** and roughly 10 GB of free
+   disk space (an estimate: the installed size could not be measured here).
+4. Choose the song, paste the lyrics (or open a `.txt`), check where the file will be saved, press **Make karaoke**.
+   It takes a few minutes per song on an ordinary processor; an NVIDIA graphics card makes it faster
+   (the same program runs on both, the setting "Run on" chooses).
+5. Open the `.ass` file in [Aegisub](https://aegisub.org/). Lines Kugiri is unsure about are marked **CHECK** in the
+   Actor column: look at those first.
+
+**Lyrics.** One sung line per text line. Romaji and English are used as they are. Ordinary Japanese lyrics (kanji and
+kana) are turned into romaji for you, and the result is shown **before** anything is timed, because readings of kanji in
+songs are often not the dictionary readings: please read it and fix what is wrong. Section tags such as `[Chorus]`,
+time stamps such as `[01:23.45]`, music symbols and blank lines are removed, and the preview shows what was removed.
+
+**Your files** are in `%LOCALAPPDATA%\Kugiri` (set `KUGIRI_APP_HOME` to use another folder; delete the folder to remove
+everything it downloaded). If something goes wrong the window says what, and details are in `kugiri-app.log` there.
+
+Without a window (for testing): `python -m kugiri.app --song S --lyrics L --out O.ass [--device cpu]`.
+For developers: `uv sync` still gives the full environment below; the app uses the `app` extra.
+
 ## Setup
 
 ```sh

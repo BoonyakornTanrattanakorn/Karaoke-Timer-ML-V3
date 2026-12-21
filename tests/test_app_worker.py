@@ -1,0 +1,256 @@
+"""Worker: messages, cancel, loaded models kept between songs, error mapping. The models are fakes."""
+
+import threading
+import types
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from kugiri.app import worker as W
+from kugiri.app.errors import Cancelled, UserError
+from kugiri.output.ass_writer import OutLine, OutSyl
+
+
+class FakeEmitter:
+    made = 0
+
+    def __init__(self, device=None, model_id=""):
+        FakeEmitter.made += 1
+        self.device, self.model_id = device, model_id
+        self.vocab, self.blank = {"a": 1}, 0
+        self.calls = 0
+        self.hook = None
+
+    def __call__(self, wav):
+        self.calls += 1
+        if self.hook:
+            self.hook()
+        return np.zeros((10, 3), np.float32)
+
+
+def fake_time_song(*, failed=False, error="", song_failed=False, refined=True, notes=(), check=1, raise_exc=None,
+                   call_emitter=True):
+    """Stands in for kugiri.output.time_song.time_song."""
+    seen = {}
+
+    def run(audio, lyrics, *, refine_model=None, device=None, ffmpeg=None, emitter=None, refine_loaded=None, log=print, **kw):
+        seen.update(audio=audio, lyrics=lyrics, refine_model=refine_model, device=device, ffmpeg=ffmpeg, loaded=refine_loaded)
+        log("lyrics: fake")
+        if raise_exc:
+            raise raise_exc
+        if call_emitter:
+            emitter(np.zeros(100, np.float32))
+        a = types.SimpleNamespace(failed=failed, error=error, song_failed=song_failed)
+        out = [OutLine([OutSyl("ki", 1000 + 3000 * i, 1500 + 3000 * i), OutSyl("mi", 1500 + 3000 * i, 2000 + 3000 * i)],
+                       "CHECK p=0.8" if i < check else "") for i in range(3)]
+        return types.SimpleNamespace(stage_a=a, refined=refined and refine_model is not None, notes=list(notes),
+                                     out_lines=out, seconds={"stage_a_s": 0.1})
+
+    run.seen = seen
+    return run
+
+
+@pytest.fixture
+def env(monkeypatch, tmp_path):
+    import kugiri.align.nextfire as nf
+    import kugiri.output.time_song as ts
+
+    FakeEmitter.made = 0
+    monkeypatch.setattr(nf, "NextFireEmitter", FakeEmitter)
+    monkeypatch.setattr(W, "resolve_device", lambda choice: ("cpu" if choice != "gpu" else "cuda", ""))
+    song = tmp_path / "song.mp3"
+    song.write_bytes(b"x")
+    job = W.Job(song, ["ki mi no na ma e"], tmp_path / "out" / "song.ass", Path("ffmpeg.exe"), tmp_path / "aligner")
+
+    def use(fn):
+        monkeypatch.setattr(ts, "time_song", fn)
+        return fn
+
+    return types.SimpleNamespace(job=job, use=use, tmp=tmp_path)
+
+
+def run_all(eng, job):
+    bg = W.Background()
+    bg.start(eng.run, job)
+    bg.join(30)
+    return bg, bg.drain()
+
+
+def test_messages_come_in_order_and_the_file_is_written(env):
+    env.use(fake_time_song())
+    eng = W.Engine()
+    bg, msgs = run_all(eng, env.job)
+    kinds = [m.kind for m in msgs]
+    assert kinds[-1] == "done" and "failed" not in kinds
+    stages = [(m["index"], m["text"]) for m in msgs if m.kind == "stage"]
+    assert [i for i, _ in stages] == [1, 2, 3, 4, 5]
+    assert all(m["total"] == 5 for m in msgs if m.kind == "stage")
+    r = msgs[-1]["result"]
+    assert r.lines == 3 and r.check == 1 and r.refined is False and r.out == env.job.out and env.job.out.is_file()
+    text = env.job.out.read_bytes().decode("utf-8-sig")
+    assert "CHECK p=0.8" in text and "{\\k50}ki{\\k50}mi" in text and text.count("karaoke") == 3
+    assert "1 is marked CHECK" in r.summary() and r.summary().startswith("Timed 3 lines")
+
+
+def test_fine_timing_is_passed_and_reported(env):
+    ts = env.use(fake_time_song())
+    env.job.refiner = env.tmp / "model.pt"
+    eng = W.Engine()
+    eng._get_refiner = lambda device, path: ("model", {"ck": 1})
+    _, msgs = run_all(eng, env.job)
+    assert ts.seen["refine_model"] == env.job.refiner and ts.seen["loaded"] == ("model", {"ck": 1})
+    assert msgs[-1]["result"].refined is True
+    assert not any("Fine timing was not applied" in n for n in msgs[-1]["result"].notes)
+
+
+def test_no_refiner_is_said_plainly(env):
+    env.use(fake_time_song())
+    env.job.refiner_note = "The fine-timing model is not available yet, so songs are timed with the first stage only."
+    r = run_all(W.Engine(), env.job)[1][-1]["result"]
+    assert not r.refined and any("not available yet" in n for n in r.notes)
+
+
+def test_a_broken_refiner_file_falls_back_to_stage_a(env):
+    ts = env.use(fake_time_song())
+    env.job.refiner = env.tmp / "model.pt"
+    eng = W.Engine()
+
+    def broken(device, path):
+        raise EOFError("truncated file")
+
+    eng._get_refiner = broken
+    r = run_all(eng, env.job)[1][-1]["result"]
+    assert ts.seen["refine_model"] is None and not r.refined
+    assert any("could not be loaded" in n for n in r.notes)
+
+
+def test_models_stay_loaded_for_the_second_song(env):
+    env.use(fake_time_song())
+    eng = W.Engine()
+    run_all(eng, env.job)
+    run_all(eng, env.job)
+    assert FakeEmitter.made == 1 and eng._emitter.calls == 2
+    env.job.device = "gpu"  # a different device needs a different model instance
+    run_all(eng, env.job)
+    assert FakeEmitter.made == 2
+
+
+def test_cancel_during_the_model_step(env):
+    env.use(fake_time_song())
+    eng = W.Engine()
+    bg = W.Background()
+    emitter = eng._get_emitter("cpu", env.job.aligner)
+    emitter.hook = bg.cancel.set  # the user presses Cancel while the model is running
+    bg.start(eng.run, env.job)
+    bg.join(30)
+    kinds = [m.kind for m in bg.drain()]
+    assert kinds[-1] == "cancelled" and "done" not in kinds
+    assert not env.job.out.exists()
+
+
+def test_cancel_before_anything_starts(env):
+    env.use(fake_time_song())
+    eng = W.Engine()
+    ev = threading.Event()
+    ev.set()
+    with pytest.raises(Cancelled):
+        eng.run(env.job, post=lambda m: None, cancel=ev)
+    assert FakeEmitter.made == 0
+
+
+def test_cancel_is_not_swallowed_by_the_timing_codes_except_exception():
+    """The reason Cancelled is a BaseException."""
+    try:
+        try:
+            raise Cancelled()
+        except Exception:  # what align_song does
+            pytest.fail("swallowed")
+    except Cancelled:
+        pass
+
+
+def test_gpu_out_of_memory_becomes_a_gpu_error(env):
+    env.use(fake_time_song(failed=True, error="OutOfMemoryError: CUDA out of memory. Tried to allocate 2 GiB"))
+    env.job.device = "gpu"
+    _, msgs = run_all(W.Engine(), env.job)
+    err = msgs[-1]["error"]
+    assert msgs[-1].kind == "failed" and err.kind == "gpu" and "CPU" in str(err) and "CUDA out of memory" in err.detail
+    assert not env.job.out.exists()  # no even-spacing junk file
+
+
+def test_other_alignment_failures_are_not_blamed_on_the_gpu(env):
+    env.use(fake_time_song(failed=True, error="RuntimeError: something else"))
+    _, msgs = run_all(W.Engine(), env.job)
+    assert msgs[-1]["error"].kind == "align" and not env.job.out.exists()
+
+
+def test_stage_b_trouble_is_explained_but_the_file_is_written(env):
+    env.use(fake_time_song(refined=False, notes=["Stage B failed (OutOfMemoryError: CUDA out of memory); Stage A times kept"]))
+    r = run_all(W.Engine(), env.job)[1][-1]["result"]
+    assert env.job.out.is_file() and not r.refined
+    assert any("Fine timing could not run" in n and "graphics card" in n for n in r.notes)
+
+
+def test_lyrics_that_do_not_match_the_song_are_flagged(env):
+    env.use(fake_time_song(song_failed=True))
+    r = run_all(W.Engine(), env.job)[1][-1]["result"]
+    assert r.mismatch and any("do not seem to match" in n for n in r.notes)
+
+
+def test_ffmpeg_failures_are_explained(env):
+    env.use(fake_time_song(raise_exc=RuntimeError("ffmpeg failed on x: Invalid data")))
+    err = run_all(W.Engine(), env.job)[1][-1]["error"]
+    assert err.kind == "audio" and "audio or video" in str(err)
+    env.use(fake_time_song(raise_exc=FileNotFoundError("ffmpeg not found")))
+    assert run_all(W.Engine(), env.job)[1][-1]["error"].kind == "ffmpeg"
+
+
+def test_unexpected_exceptions_become_one_honest_message(env):
+    env.use(fake_time_song(raise_exc=ZeroDivisionError("boom")))
+    err = run_all(W.Engine(), env.job)[1][-1]["error"]
+    assert err.kind == "bug" and "ZeroDivisionError" in str(err) and "Traceback" in err.detail
+
+
+def test_job_is_checked_before_anything_loads(env):
+    env.use(fake_time_song())
+    for bad, kind in ((dict(song=env.tmp / "nope.mp3"), "input"), (dict(lyrics=["", "  "]), "lyrics"),
+                      (dict(out=env.job.song), "output")):
+        job = W.Job(**{**env.job.__dict__, **bad})
+        with pytest.raises(UserError) as e:
+            W.Engine().run(job, post=lambda m: None, cancel=threading.Event())
+        assert e.value.kind == kind
+    assert FakeEmitter.made == 0
+
+
+def test_background_runs_one_job_at_a_time_and_reports_results():
+    bg = W.Background()
+    gate = threading.Event()
+    bg.start(lambda post, cancel: gate.wait(5) and "r")
+    with pytest.raises(RuntimeError):
+        bg.start(lambda post, cancel: None)
+    gate.set()
+    bg.join(5)
+    assert [m.kind for m in bg.drain()] == ["done"]
+    bg.start(lambda post, cancel: post(W.Msg("log", {"text": "hi"})))
+    bg.join(5)
+    assert [m.kind for m in bg.drain()] == ["log", "done"]
+
+
+def test_gpu_word_detection():
+    assert W.is_gpu_problem("torch.OutOfMemoryError: CUDA out of memory") and W.is_gpu_problem("CUDA error: no kernel image")
+    assert not W.is_gpu_problem("ValueError: bad lyrics")
+
+
+def test_resolve_device_without_torch_cuda(monkeypatch):
+    monkeypatch.undo()
+    torch = pytest.importorskip("torch")
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+    assert W.resolve_device("cpu") == ("cpu", "")
+    dev, note = W.resolve_device("auto")
+    assert dev == "cpu" and "CPU" in note
+    with pytest.raises(UserError) as e:
+        W.resolve_device("gpu")
+    assert e.value.kind == "gpu"
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    assert W.resolve_device("auto") == ("cuda", "")

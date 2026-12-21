@@ -170,3 +170,25 @@ def test_export_refine_and_flags(tmp_path):
     assert out.hyps[1].start_ms >= out.hyps[0].start_ms and all(0 <= li.score <= 1 for li in out.line_info)
     hi = I.apply_result(res, np.zeros(4), np.ones(4), np.array([0.0, 0.05, 0.0, 0.9]))
     assert [h.flagged for h in hi.hyps] == [False, False, False, True] and [li.flagged for li in hi.line_info] == [False, True]
+
+
+def test_song_features_reuse_what_the_emitter_kept():
+    torch = pytest.importorskip("torch")
+    from kugiri.joint import ssl as S
+
+    rng = np.random.default_rng(0)
+    pca = {k: v for i in S.LAYERS for k, v in ((f"mean_{i}", np.zeros(8, np.float32)), (f"proj_{i}", rng.normal(size=(8, S.DIM)).astype(np.float32)))}
+
+    class Emitter:
+        device, half, calls = "cpu", False, 0
+        kept = (16000, [torch.ones(50, 8) for _ in S.LAYERS])
+
+        def take_kept(self):
+            k, self.kept = self.kept, None
+            return k
+
+    e = Emitter()
+    f = S.song_features(e, np.zeros(16000, np.float32), pca)
+    assert f.shape == (50, S.DIM * len(S.LAYERS)) and f.dtype == np.uint8 and e.kept is None
+    want = np.clip(pca["proj_6"].sum(0), -5.1, 5.08)
+    assert np.abs(S.decode(f)[0, : S.DIM] - want).max() < 0.021

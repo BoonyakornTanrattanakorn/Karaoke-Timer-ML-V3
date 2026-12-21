@@ -49,7 +49,7 @@ def song_features(emitter, wav16: np.ndarray, pca: dict) -> np.ndarray:
     ex = Extractor.__new__(Extractor)
     ex.device, ex.half = str(emitter.device), getattr(emitter, "half", False)
     ex.set_pca(pca)
-    kept, emitter.kept = emitter.kept, None
+    kept = emitter.take_kept()
     if kept is not None and kept[0] == len(wav16) <= CHUNK_S * 16000:
         return ex.compress([h.float() for h in kept[1]])
     ex.proc, ex.model = emitter._processor, emitter._model.wav2vec2

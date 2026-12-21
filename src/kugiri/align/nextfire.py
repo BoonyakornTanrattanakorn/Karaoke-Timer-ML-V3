@@ -166,6 +166,14 @@ class NextFireEmitter:
         self.keep_layers: tuple[int, ...] = ()  # hidden states to hold on to (see joint.ssl); one caller at a time
         self.kept: tuple[int, list] | None = None  # (samples of the audio, the layers) of the last call
 
+    def keep(self, layers: tuple[int, ...]) -> None:
+        self.keep_layers = tuple(layers)
+
+    def take_kept(self) -> tuple[int, list] | None:
+        """What the last call kept, once (it holds GPU memory)."""
+        k, self.kept = self.kept, None
+        return k
+
     def _load(self) -> None:
         if self._model is not None:
             return

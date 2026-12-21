@@ -1,0 +1,3 @@
+# Batch files must keep CRLF byte for byte, also in zip downloads (cmd can lose labels in LF-only files)
+*.cmd -text
+*.bat -text
