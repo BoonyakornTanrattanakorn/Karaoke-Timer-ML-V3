@@ -185,3 +185,19 @@ def test_write_ass_roundtrip():
     assert len(got) == len(want) and all(abs(g - w) <= 10 for g, w in zip(got, want))
     # the inner gap syllable survived as a gap
     assert any(s.is_gap for s in parsed.lines[0].syllables)
+
+
+def test_failed_yohane_import_is_tried_only_once(monkeypatch):
+    calls = []
+
+    def fail(name):
+        calls.append(name)
+        raise ModuleNotFoundError(name)
+
+    nf._yohane.cache_clear()
+    monkeypatch.setattr(nf.importlib, "import_module", fail)
+    try:
+        assert [nf.syllable_letters(t) for t in ("Ka", "shi'", "?")] == ["ka", "shi'", ""]
+    finally:
+        nf._yohane.cache_clear()
+    assert calls == ["yohane.lyrics"]

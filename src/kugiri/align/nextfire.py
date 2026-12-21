@@ -43,9 +43,12 @@ Emissions (``emission`` arrays, log-probabilities, shape ``[T, V]``, 20 ms frame
 from __future__ import annotations
 
 import contextlib
+import functools
+import importlib
 import logging
 import math
 import os
+import re
 import time
 import unicodedata
 from collections.abc import Callable
@@ -73,18 +76,24 @@ DEFAULT_MAX_WHOLE_S = 480.0
 # --------------------------------------------------------------------------------------
 
 
-def _normalize_uroman(text: str) -> str:
+@functools.lru_cache(maxsize=None)
+def _yohane(module: str, name: str) -> Any | None:
+    """``yohane.<module>.<name>``, or None if yohane does not import. Tried once: Python does not remember a failed
+    import, and repeating it for every syllable costs more than the alignment itself."""
     try:
-        from yohane.lyrics import normalize_uroman
+        return getattr(importlib.import_module(f"yohane.{module}"), name)
+    except Exception:
+        return None
 
-        return normalize_uroman(text)
-    except Exception:  # yohane missing: identical re-implementation
-        import re
 
-        text = text.lower().replace("’", "'")
-        text = re.sub("([^a-z'\n ])", " ", text)
-        text = re.sub(" +", " ", text)
-        return text.strip()
+def _normalize_uroman(text: str) -> str:
+    if (fn := _yohane("lyrics", "normalize_uroman")) is not None:
+        return fn(text)
+    # yohane missing: identical re-implementation
+    text = text.lower().replace("’", "'")
+    text = re.sub("([^a-z'\n ])", " ", text)
+    text = re.sub(" +", " ", text)
+    return text.strip()
 
 
 def romaji_from_mora(tokens: list[str]) -> str:
@@ -219,16 +228,13 @@ def ctc_spans(emission: np.ndarray, tokens: list[int], blank: int) -> list[Any]:
     import torch
 
     em = torch.from_numpy(np.ascontiguousarray(emission, dtype=np.float32))
-    try:
-        from yohane.audio import _align_token_spans
+    if (fn := _yohane("audio", "_align_token_spans")) is not None:
+        return fn(em, [tokens], blank=blank)[0]
+    from torchaudio.functional import forced_align, merge_tokens
 
-        return _align_token_spans(em, [tokens], blank=blank)[0]
-    except ImportError:
-        from torchaudio.functional import forced_align, merge_tokens
-
-        targets = torch.tensor([tokens], dtype=torch.int32)
-        aligned, scores = forced_align(em[None], targets, blank=blank)
-        return merge_tokens(aligned[0], scores[0].exp(), blank=blank)
+    targets = torch.tensor([tokens], dtype=torch.int32)
+    aligned, scores = forced_align(em[None], targets, blank=blank)
+    return merge_tokens(aligned[0], scores[0].exp(), blank=blank)
 
 
 # --------------------------------------------------------------------------------------
