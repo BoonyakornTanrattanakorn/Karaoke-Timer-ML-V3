@@ -64,7 +64,7 @@ def _dup_song():
     return [l0, l1, l2]
 
 
-def weak_emission(n_frames, token_frames, p=0.3):
+def weak_emission(n_frames, token_frames, p=0.6):
     """Like ``synth_emission`` but the tokens are only moderately probable (a real model is rarely sure)."""
     em = synth_emission(n_frames, token_frames)
     for f in token_frames:
@@ -253,3 +253,9 @@ def test_run_robust_from_cached_emissions_and_reflag(tmp_path):
     plain = R.run([KID], tmp_path / "runs" / "g", mode="global", audio_source="mix", device="cpu", audio_dir=audio,
                   kmbase=base, emissions_from=src)
     assert plain["n_completed"] == 1 and load_result(tmp_path / "runs" / "g" / f"{KID}.json").mode == "global"
+
+
+def test_older_tie_rule_still_works_without_the_model():
+    tf = {50: "k", 52: "a", 60: "r", 62: "a", 150: "t", 152: "a", 170: "k", 172: "e"}
+    res = run_robust(_dup_song(), weak_emission(200, tf, p=0.3), tie_model=False)
+    assert [li.tied for li in res.line_info] == [False, True, False]

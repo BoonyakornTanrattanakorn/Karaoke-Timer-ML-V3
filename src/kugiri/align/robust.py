@@ -17,15 +17,20 @@ for the evidence behind each item):
    singer). A monotonic aligner cannot place two lines on the same audio. The first pass aligns
    the song with the second line of every such pair removed; a local likelihood test (does the
    audio next to the first copy really contain the text a second time?) then re-inserts the
-   genuine repeats; the tied copies get the times of their partner.
+   genuine repeats; the tied copies get the times of their partner. The decision compares the local
+   alignment with one and with two copies (``tie_features``) and was fitted on 3,583 line pairs of 4,000
+   training songs (``tie_model.json``): 6% wrong in cross-validation, 14% with the older two-number rule.
 3. **Line confidence** (``line_conf``/``line_features`` + ``flags``): per-line features and a
    logistic score calibrated on the pilot train+val songs; see ``kugiri.align.flags``.
 """
 
 from __future__ import annotations
 
+import functools
+import json
 import logging
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -40,7 +45,8 @@ logger = logging.getLogger(__name__)
 class RobustConfig:
     intra_blank_pen: float = 0.1  # nats per frame subtracted from blank inside a line (0 = plain CTC)
     tie_dups: bool = True  # decide tied vs repeated for adjacent identical lines
-    tie_p: float = 0.5  # a pair of identical lines is tied if the logistic score below exceeds this
+    tie_p: float | None = None  # a pair of identical lines is tied if its score exceeds this (None: the model's)
+    tie_model: bool = True  # use tie_model.json (False: the older rule from two line numbers)
     mid_empty: bool = True  # put letterless syllables ("~") halfway to the next sung syllable
     flags: bool = True  # compute line features, flags and the song-level failure flag
     use_model: bool = True  # apply the calibrated line flag model if flag_model.json exists
@@ -160,6 +166,59 @@ def tie_prob(conf_a: float, conf_b: float, sec_per_tok_a: float, sec_per_tok_b: 
     return float(1.0 / (1.0 + np.exp(-z)))
 
 
+TIE_FEATURES = (
+    "llr_t", "llr",  # log-likelihood gained by a second copy (per token, total)
+    "ca", "cb", "cmin", "co",  # confidence of both copies, and of a single copy
+    "da", "db", "dmin", "do",  # seconds per token of the same three
+    "gapab", "room", "shift0", "shift1",  # pause between the copies, room per token, how far one copy spreads
+    "nt", "chain", "la", "lb", "lo",  # tokens, copies in a row, share of very unsure tokens
+)
+TIE_MODEL_PATH = Path(__file__).with_name("tie_model.json")
+
+
+@functools.lru_cache(maxsize=1)
+def _tie_model() -> flags.TreeModel | None:
+    if not TIE_MODEL_PATH.exists():
+        return None
+    return flags.TreeModel(json.loads(TIE_MODEL_PATH.read_text(encoding="utf-8")), TIE_FEATURES)
+
+
+def tie_features(aug: np.ndarray, ids: list[list[int]], spans: list[list[Any]], a: int, b: int, n_chain: int,
+                 blank: int, frame_ms: float) -> list[float] | None:
+    """``TIE_FEATURES`` of the identical adjacent lines ``a`` and ``b``: the audio between their neighbours is
+    aligned with one copy and with two. None if there is no room for either."""
+    lo = max((spans[j][-1].end for j in range(max(0, a - 2), a) if spans[j]), default=0)
+    hi = min((spans[j][0].start for j in range(b + 1, min(len(ids), b + 3)) if spans[j]), default=len(aug))
+    nt = len(ids[a])
+    if hi - lo < nt + 4:
+        return None
+    try:
+        (so,), h1 = forced(aug[lo:hi], [ids[a]], blank)
+        (sa, sb), h2 = forced(aug[lo:hi], [ids[a], ids[b]], blank)
+    except RuntimeError:
+        return None
+    s = frame_ms / 1000.0
+    d = [(x[-1].end - x[0].start) * s / nt for x in (sa, sb, so)]
+    c = [_line_conf(x) for x in (sa, sb, so)]
+    low = [float(np.mean([t.score < 0.1 for t in x])) for x in (sa, sb, so)]
+    return [(h2 - h1) / nt, h2 - h1, c[0], c[1], min(c[0], c[1]), c[2], d[0], d[1], min(d[0], d[1]), d[2],
+            (sb[0].start - sa[-1].end) * s, (hi - lo) * s / nt, (so[0].start - sa[0].start) * s,
+            (sb[-1].end - so[-1].end) * s, nt, n_chain, *low]
+
+
+def tied_lines_model(chains: list[list[int]], spans: list[list[Any]], ids: list[list[int]], aug: np.ndarray,
+                     blank: int, frame_ms: float, p_min: float | None = None) -> set[int]:
+    """Second copies judged simultaneous with the copy before them, by the fitted model."""
+    m = _tie_model()
+    tied: set[int] = set()
+    for ch in chains:
+        for a, b in zip(ch, ch[1:]):
+            x = tie_features(aug, ids, spans, a, b, len(ch), blank, frame_ms)
+            if x is None or float(m.score(np.array(x))[0]) > (m.threshold if p_min is None else p_min):
+                tied.add(b)
+    return tied
+
+
 def tied_lines(chains: list[list[int]], spans: list[list[Any]], p_min: float) -> set[int]:
     """Second copies judged simultaneous with the copy before them (see ``TIE_LOGIT``)."""
     tied: set[int] = set()
@@ -202,7 +261,10 @@ def align_lines_robust(
         chains = dup_chains(ids_per_line) if cfg.tie_dups else []
         tied: set[int] = set()
         if chains:
-            tied = tied_lines(chains, spans, cfg.tie_p)
+            if cfg.tie_model and _tie_model() is not None:
+                tied = tied_lines_model(chains, spans, ids_per_line, aug, blank, frame_ms, cfg.tie_p)
+            else:
+                tied = tied_lines(chains, spans, 0.5 if cfg.tie_p is None else cfg.tie_p)
         if tied:
             spans, _ = forced(aug, [[] if i in tied else ids for i, ids in enumerate(ids_per_line)], blank)
             for ch in chains:  # a tied copy takes the spans of the copy before it
