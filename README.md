@@ -62,7 +62,7 @@ uv run python -m kugiri.refine.train --run-name full_global_v2 --splits-file dat
     --stream --workers 4 --half-ms 480 --amp --max-items-per-epoch 1000000 --exclude-kids drop.txt \
     --meta-cache data/refine/full_v1/meta.pkl --seed 0 --out data/refine/full_v1/seed_0
 
-# Live progress bars for a running download / sharded Stage A run (read-only, safe to close)
+# Live progress bars for every running job: any log in data/manifest/full_run (read-only, --all shows finished ones)
 uv run --no-sync python -m kugiri.progress
 
 # Surveys

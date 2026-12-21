@@ -1,9 +1,11 @@
-"""Live progress bars for the long jobs (download, Stage A), read from their state file and logs.
+"""Live progress bars for every long job, read from the download state file and the job logs.
 
-    uv run --no-sync python -m kugiri.progress                 # both, redrawn in place; Ctrl+C is safe
-    uv run --no-sync python -m kugiri.progress --only stage-a --plain --every 60 --exit-when-done
+    uv run --no-sync python -m kugiri.progress                 # running and waiting jobs; Ctrl+C is safe
+    uv run --no-sync python -m kugiri.progress --all           # finished ones too
+    uv run --no-sync python -m kugiri.progress --only train --plain --every 60 --exit-when-done
 
-It only reads, so it can be started and stopped at any time without touching the jobs.
+Any ``*.log`` in the log folder with ``[n/total]`` lines is shown, so a new job only has to write its log there
+(an empty log shows as waiting). It only reads, so it can be started and stopped at any time.
 """
 
 from __future__ import annotations
@@ -21,8 +23,10 @@ from pathlib import Path
 
 from kugiri.config import DATA_DIR, MANIFEST_DIR
 
-LINE = re.compile(r"^\[(\d+)/(\d+)\] \S+ (\S+)", re.M)
-SHARD_LOG = re.compile(r"^(.+)_shard_\d+$")
+LINE = re.compile(r"^\[(\d+)/(\d+)\] (\S+) (\S+)", re.M)
+SHARD_LOG = re.compile(r"_shard_\d+$")
+EPOCH = re.compile(r"^\[\d+/\d+\] epoch-(\d+) loss (\S+)", re.M)
+NAMES = {"meta": "Song list"}
 WINDOW_S = 600  # speed is averaged over the last 10 minutes
 STALE_S = 600
 
@@ -35,23 +39,29 @@ class Job:
     problems: int = 0
     rate: float = 0.0  # songs/s, a first guess until the viewer has watched for a while
     idle_s: float = 0.0  # since the last sign of life
+    unit: str = "songs"
+    note: str = ""
+    ended: bool = False  # stopped on purpose before the total (early stopping)
 
     @property
     def finished(self) -> bool:
-        return self.total > 0 and self.done >= self.total
+        if self.ended or (self.total > 0 and self.done >= self.total):
+            return True
+        return self.idle_s > STALE_S and self.done >= 0.999 * self.total > 0  # a few songs that cannot be had
 
 
-def stage_a_jobs(log_dir: Path, now: float) -> list[Job]:
-    """One job per ``<name>_shard_<i>.log`` group; a song line is ``[n/total] kid message``."""
+def log_jobs(log_dir: Path, now: float) -> list[Job]:
+    """One job per log (``<name>_shard_<i>.log`` are summed), oldest first, waiting ones last."""
     groups: dict[str, list[Path]] = {}
-    for p in sorted(log_dir.glob("*_shard_*.log")):
-        if m := SHARD_LOG.match(p.stem):
-            groups.setdefault(m[1], []).append(p)
+    for p in sorted(log_dir.glob("*.log")):
+        groups.setdefault(SHARD_LOG.sub("", p.stem), []).append(p)
     jobs = []
     for name, paths in groups.items():
-        job = Job(name.replace("stage_a", "Stage A").replace("_", " "), 0, 0, idle_s=float("inf"))
+        title = NAMES.get(name, name.replace("stage_a", "Stage A").replace("_", " "))
+        job, texts = Job(title[:1].upper() + title[1:], 0, 0, idle_s=float("inf")), []
         for p in paths:
             text = p.read_text(encoding="utf-8", errors="replace")
+            texts.append(text)
             rows = LINE.findall(text)
             st = p.stat()
             job.idle_s = min(job.idle_s, now - st.st_mtime)
@@ -59,11 +69,19 @@ def stage_a_jobs(log_dir: Path, now: float) -> list[Job]:
                 continue
             job.done += int(rows[-1][0])
             job.total += int(rows[-1][1])
-            job.problems += sum(r[2] == "SKIPPED" for r in rows) + text.count(" FAILED(")
-            fresh = sum(r[2] != "cached" for r in rows)
+            job.problems += sum(r[3] == "SKIPPED" for r in rows) + text.count(" FAILED(")
+            if ep := EPOCH.findall(text):
+                job.unit, job.note = "steps", f"epoch {ep[-1][0]}, loss {ep[-1][1]}"
+                job.ended = "early stop at epoch" in text
+            per_line = rows[-1][2] not in ("meta",) and not ep
+            fresh = sum(r[3] != "cached" for r in rows) if per_line else int(rows[-1][0])
             job.rate += fresh / max(st.st_mtime - st.st_ctime, 1.0)
-        jobs.append(job)
-    return jobs
+        if job.total or not any(t.strip() for t in texts):
+            jobs.append((not job.total, min(p.stat().st_ctime for p in paths), job))
+        elif job.idle_s <= STALE_S:
+            job.note = "starting"
+            jobs.append((False, min(p.stat().st_ctime for p in paths), job))
+    return [j for *_, j in sorted(jobs, key=lambda x: x[:2])]
 
 
 def download_job(state: Path, song_list: Path, now: float) -> Job | None:
@@ -88,15 +106,19 @@ def fmt_time(s: float) -> str:
 
 
 def render(job: Job, width: int = 30) -> str:
+    if not job.total:
+        return f"{job.name:<12} {job.note or 'waiting'}"
     frac = min(job.done / job.total, 1.0) if job.total else 0.0
     fill = int(frac * width)
-    s = f"{job.name:<11} [{'#' * fill}{'.' * (width - fill)}] {int(frac * 1000) / 10:5.1f}%  {job.done:,}/{job.total:,}"
+    s = f"{job.name:<12} [{'#' * fill}{'.' * (width - fill)}] {int(frac * 1000) / 10:5.1f}%  {job.done:,}/{job.total:,}"
     if job.finished:
         s += "  finished"
     elif job.idle_s > STALE_S:
         s += f"  NO ACTIVITY for {fmt_time(job.idle_s)}"
     elif job.rate > 0:
-        s += f"  {job.rate:.2f} songs/s  about {fmt_time((job.total - job.done) / job.rate)} left"
+        s += f"  {job.rate:.2f} {job.unit}/s  about {fmt_time((job.total - job.done) / job.rate)} left"
+    if job.note:
+        s += f"  {job.note}"
     return s + (f"  ({job.problems} skipped/failed)" if job.problems else "")
 
 
@@ -117,7 +139,8 @@ class Speed:
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--only", choices=("download", "stage-a"))
+    ap.add_argument("--only", metavar="NAME", help="only jobs whose name contains this, e.g. train")
+    ap.add_argument("--all", action="store_true", help="also show finished jobs")
     ap.add_argument("--every", type=float, default=5.0, help="seconds between updates")
     ap.add_argument("--once", action="store_true", help="print once and exit")
     ap.add_argument("--plain", action="store_true", help="append lines instead of redrawing (for logs)")
@@ -133,18 +156,21 @@ def main(argv: list[str] | None = None) -> int:
     try:
         while True:
             now = time.time()
-            jobs = [] if a.only == "download" else stage_a_jobs(a.log_dir, now)
-            if a.only != "stage-a" and (d := download_job(MANIFEST_DIR / "fetch_state.sqlite", a.list, now)):
+            jobs = log_jobs(a.log_dir, now)
+            if (d := download_job(MANIFEST_DIR / "fetch_state.sqlite", a.list, now)):
                 jobs.insert(0, d)
+            if a.only:
+                jobs = [j for j in jobs if a.only.replace("-", " ").lower() in j.name.lower()]
             for j in jobs:
                 speed.update(j, now)
-            lines = [render(j) for j in jobs] or ["no jobs found"]
+            lines = [render(j) for j in jobs if a.all or not j.finished] or ["nothing running" if jobs else "no jobs found"]
             stamp = time.strftime("%H:%M:%S")
             if plain:
                 print("\n".join(f"{stamp}  {s}" for s in lines), flush=True)
             else:
                 up = f"\x1b[{drawn}A" if drawn else ""
-                print(up + "\n".join(f"\x1b[2K{s}" for s in [*lines, f"updated {stamp}, Ctrl+C closes this view only"]), flush=True)
+                body = "\n".join(f"\x1b[2K{s}" for s in [*lines, f"updated {stamp}, Ctrl+C closes this view only"])
+                print(up + body + "\x1b[J", flush=True)  # the list may have become shorter
                 drawn = len(lines) + 1
             if a.once or (a.exit_when_done and all(j.finished or j.idle_s > STALE_S for j in jobs)):
                 return 0
