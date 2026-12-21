@@ -58,11 +58,12 @@ def log_mel(wav: np.ndarray, sr: int = SR) -> np.ndarray:
 
 
 def load_audio(path: str | Path, sr: int = SR) -> np.ndarray:
-    import soundfile as sf
     import torch
     from torchaudio.functional import resample
 
-    data, in_sr = sf.read(str(path), dtype="float32", always_2d=True)
+    from kugiri.audio_io import read_audio
+
+    data, in_sr = read_audio(path)
     mono = torch.from_numpy(data.mean(axis=1))
     if in_sr != sr:
         mono = resample(mono, in_sr, sr)

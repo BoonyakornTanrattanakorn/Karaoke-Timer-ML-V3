@@ -109,11 +109,12 @@ def syllable_letters(text: str, group: MoraGroup | None = None) -> str:
 
 def load_audio_16k(path: str | Path) -> np.ndarray:
     """Any-rate audio file -> mono float32 16 kHz (torchaudio resample, as yohane)."""
-    import soundfile as sf
     import torch
     from torchaudio.functional import resample
 
-    data, sr = sf.read(str(path), dtype="float32", always_2d=True)
+    from kugiri.audio_io import read_audio
+
+    data, sr = read_audio(path)
     mono = torch.from_numpy(data.mean(axis=1))
     if sr != SAMPLE_RATE:
         mono = resample(mono, sr, SAMPLE_RATE)
