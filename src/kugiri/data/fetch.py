@@ -53,6 +53,7 @@ from kugiri.config import (
 )
 
 from kugiri.data.mp4audio import NotApplicable, RangeError, fetch_audio_only, is_mp4
+from kugiri.keepawake import keep_awake
 
 log = logging.getLogger("kugiri.fetch")
 
@@ -917,6 +918,7 @@ def main(argv: list[str] | None = None) -> int:
     else:
         rels = read_list(args.list)
     rels = select_kids(rels, kids=kids, sample=args.sample, seed=args.seed, limit=args.limit)
+    keep_awake()
     entries = load_entries(rels)
     if not entries:
         print("nothing selected")

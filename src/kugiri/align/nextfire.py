@@ -136,7 +136,10 @@ class NextFireEmitter:
 
         self._processor = Wav2Vec2Processor.from_pretrained(self.model_id)
         model = Wav2Vec2ForCTC.from_pretrained(self.model_id)
-        self._model = model.eval().to(self.device)
+        # Half precision on CUDA: full precision needs over 8 GB for a ~5 min song and then crawls in
+        # shared memory. On 5 songs it moved at most 0.8% of onsets, each by one 20 ms frame.
+        self.half = str(self.device).startswith("cuda")
+        self._model = (model.half() if self.half else model).eval().to(self.device)
         self.vocab = dict(self._processor.tokenizer.get_vocab())
         blank = model.config.pad_token_id
         assert blank is not None
@@ -147,8 +150,9 @@ class NextFireEmitter:
 
         self._load()
         inputs = self._processor(audio=wav16, sampling_rate=SAMPLE_RATE, return_tensors="pt")
+        inputs = {k: v.half() if self.half and v.is_floating_point() else v for k, v in inputs.items()}
         with torch.inference_mode():
-            logits = self._model(**inputs.to(self.device)).logits
+            logits = self._model(**{k: v.to(self.device) for k, v in inputs.items()}).logits.float()
             emission = torch.nn.functional.log_softmax(logits, dim=-1)
         return emission[0].float().cpu().numpy()
 

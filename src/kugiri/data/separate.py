@@ -44,6 +44,7 @@ import numpy as np
 import soundfile as sf
 
 from kugiri.config import AUDIO_DIR, DATA_DIR, MANIFEST_DIR, VOCALS_DIR
+from kugiri.keepawake import keep_awake
 
 log = logging.getLogger("kugiri.separate")
 
@@ -425,6 +426,7 @@ def main(argv: list[str] | None = None) -> int:
         if not todo:
             return 0
 
+        keep_awake()
         device = resolve_device(args.device)
         log.info("loading %s on %s (cache: %s)", args.model, device, args.model_dir)
         t = time.perf_counter()

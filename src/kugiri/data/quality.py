@@ -19,7 +19,7 @@ set from the distribution over the whole JA catalogue (``lo`` ~ where the bulk o
 ends, ``hi`` ~ clearly broken; see the calibration comment next to :data:`RAMPS`).
 
 *Hard* failures (:func:`hard_failures`) force ``usable = False`` regardless of the score: no
-karaoke lines, parse error, too few syllables, lyrics running far past the end of the media,
+karaoke lines, parse error, off-vocal version, too few syllables, lyrics running far past the end of the media,
 or (almost) all syllables failing mora conversion. Otherwise ``usable = score >= USABLE_SCORE``.
 ``reason`` lists the hard failures then the soft signals with the largest penalty
 (``name=value``), ``"ok"`` if nothing was penalised.
@@ -67,6 +67,9 @@ import numpy as np
 from kugiri.config import KMBASE_DIR, MANIFEST_DIR
 from kugiri.data.ass import ParsedAss, parse_ass
 from kugiri.data.mora import line_to_mora
+
+# KM "Off Vocal" version tag: the recording has no lead vocal, so there is nothing to align.
+OFF_VOCAL_TAG = "c0cc87b9-55b9-40f0-878a-fbb9e34c151e"
 
 # ---------------------------------------------------------------------------- thresholds
 # Calibrated on the 24,698 JA karas (see report): lo ~ roughly the 85-95th percentile of the
@@ -262,6 +265,8 @@ def _soft_value(sig: dict[str, Any], name: str) -> float:
 
 def hard_failures(sig: dict[str, Any]) -> list[str]:
     out: list[str] = []
+    if sig.get("off_vocal"):
+        out.append("off_vocal")
     if sig.get("parse_error"):
         out.append("parse_error")
     if sig.get("no_lines") and not sig.get("parse_error"):
@@ -295,6 +300,11 @@ def score_signals(sig: dict[str, Any], ramps: dict[str, tuple[float, float, floa
     reasons = hard + [t for c, t in pens if c >= 0.1][:3]
     usable = not hard and score >= usable_score
     return float(score), usable, ",".join(reasons) if reasons else "ok"
+
+
+def off_vocal_kids(catalogue: list[dict[str, Any]]) -> set[str]:
+    """Kids of catalogue rows tagged as off-vocal versions."""
+    return {r["kid"] for r in catalogue if OFF_VOCAL_TAG in (r.get("versions") or [])}
 
 
 def quality_row(kid: str, sig: dict[str, Any]) -> dict[str, Any]:
@@ -392,20 +402,22 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--rescore", action="store_true", help="re-apply thresholds to the signals stored in --out")
     args = ap.parse_args(argv)
 
+    cat = pq.read_table(args.catalogue).to_pylist()
+    off = off_vocal_kids(cat)
     if args.rescore:
         stored = pq.read_table(args.out).to_pylist()
         rows = []
         for r in stored:
             sig = {k: v for k, v in r.items() if k not in ("kid", "score", "usable", "reason")}
-            rows.append(quality_row(r["kid"], sig))
+            rows.append(quality_row(r["kid"], {**sig, "off_vocal": r["kid"] in off}))
     else:
-        cat = pq.read_table(args.catalogue).to_pylist()
         if args.sample:
             import random
 
             cat = random.Random(0).sample(cat, min(args.sample, len(cat)))
         raw = compute_catalogue(cat, args.base, args.workers)
-        rows = [quality_row(r["kid"], {k: v for k, v in r.items() if k != "kid"}) for r in raw]
+        rows = [quality_row(r["kid"], {**{k: v for k, v in r.items() if k != "kid"}, "off_vocal": r["kid"] in off})
+                for r in raw]
     print(distribution_report(rows))
     if not args.sample:
         write_quality(rows, args.out)

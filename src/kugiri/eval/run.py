@@ -7,6 +7,7 @@ Layout of ``data/runs/<run_name>/``:
 
     run_config.json      settings of the run (a rerun with different mode/source/model is refused)
     <kid>.json           hypothesis per song (AlignResult); presence = song done, so reruns resume
+                         (failed alignments are not cached: a rerun tries them again)
     <kid>.hyp.ass        same hypothesis as KM-style karaoke Comment lines, for Aegisub
     <kid>.emission.npy   with --save-emissions: log-probs [T, V] at 20 ms (+ <kid>.emission.vocab.json)
     scores.parquet       one row per song: all metrics of kugiri.eval.metrics + run info
@@ -32,6 +33,7 @@ from kugiri.config import AUDIO_DIR, DATA_DIR, KMBASE_DIR, MANIFEST_DIR, VOCALS_
 from kugiri.data.ass import parse_ass
 from kugiri.data.kmbase import ass_path, load_kara
 from kugiri.eval.metrics import aggregate, format_table, score_song, units_from_lines
+from kugiri.keepawake import keep_awake
 from kugiri.types import Line
 
 RUN_KEYS = ("mode", "audio_source", "model", "snap_ends")
@@ -136,7 +138,11 @@ def run(
                     audio_source=audio_source,
                     emission_out=(run_dir / f"{kid}.emission.npy") if save_emissions else None,
                 )
-                save_result(res, cache)
+                if res.failed and "CUDA" in res.error:
+                    # The CUDA context is gone (e.g. the PC slept): every later song would fail too.
+                    raise SystemExit(f"CUDA failed on {kid}, stopping; rerun to resume.\n{res.error}")
+                if not res.failed:
+                    save_result(res, cache)
                 write_ass(run_dir / f"{kid}.hyp.ass", lines, res, snap)
             sc = score_one(kid, lines, res, res.audio_dur_s or dur, snap)
             extra[kid] = res
@@ -227,6 +233,10 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--save-emissions", action="store_true")
     ap.add_argument("--show", type=int, default=0, help="print N lines per song: syllable[ref|hyp start s]")
     a = ap.parse_args(argv)
+    for stream in (sys.stdout, sys.stderr):  # a redirected Windows console is cp1252
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8")
+    keep_awake()
 
     kids = a.kid or read_kids(a.kids_file)
     if a.limit:

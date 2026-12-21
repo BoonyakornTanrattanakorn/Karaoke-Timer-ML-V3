@@ -124,3 +124,24 @@ def test_read_kids_and_cli_args(tmp_path):
     f.write_bytes(b"a\r\n\r\n# c\r\nb # x\r\n")
     assert R.read_kids(f) == ["a", "b"]
     assert R.audio_path_for("k", "vocals").parts[-2:] == ("vocals", "k.flac")
+
+
+def test_failed_alignment_is_not_cached_and_cuda_failure_stops(tmp_path):
+    base, audio = make_base(tmp_path)
+
+    class Failing(FakeAligner):
+        error = "ValueError: x"
+
+        def __call__(self, *a, **kw):
+            res, em = super().__call__(*a, **kw)
+            res.failed, res.error = True, self.error
+            return res, em
+
+    al = Failing()
+    do_run(tmp_path, base, audio, al)
+    cache = tmp_path / "runs" / "r" / f"{KID}.json"
+    assert not cache.exists()
+    al.error = "AcceleratorError: CUDA error: out of memory"
+    with pytest.raises(SystemExit, match="CUDA failed"):
+        do_run(tmp_path, base, audio, al)
+    assert not cache.exists()

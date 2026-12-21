@@ -124,3 +124,14 @@ def test_ramp_and_score_bounds():
     assert 0 <= score < 0.01
     assert all(0 < w <= 1 and lo != hi for lo, hi, w in RAMPS.values())
     assert 0 < USABLE_SCORE < 1 and not math.isnan(score)
+
+
+def test_off_vocal_version_is_hard_failure():
+    from kugiri.data.quality import OFF_VOCAL_TAG, empty_signals, off_vocal_kids, score_signals
+
+    rows = [{"kid": "a", "versions": ["x", OFF_VOCAL_TAG]}, {"kid": "b", "versions": []}, {"kid": "c", "versions": None}]
+    assert off_vocal_kids(rows) == {"a"}
+    sig = {**empty_signals(), "no_lines": False, "n_syl": 100}
+    assert score_signals(sig)[1]
+    _, usable, reason = score_signals({**sig, "off_vocal": True})
+    assert not usable and "off_vocal" in reason
