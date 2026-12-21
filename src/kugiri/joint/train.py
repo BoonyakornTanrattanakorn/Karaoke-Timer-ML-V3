@@ -147,6 +147,9 @@ def decode_song(s: D.Song, pred: list[tuple]) -> tuple[np.ndarray, np.ndarray]:
             m = s.line[u] == ln
             a, b = decode_line(lp[m, 0], lp[m, 1])
             st[u[m]], en[u[m]] = to_ms(a, f0), to_ms(b, f0)
+    # the two halves of a split line do not know each other: an end must still not pass the next start
+    i = np.flatnonzero((s.line[1:] == s.line[:-1]) & (st[1:] >= st[:-1]))
+    en[i] = np.minimum(en[i], st[i + 1])
     return st, en
 
 

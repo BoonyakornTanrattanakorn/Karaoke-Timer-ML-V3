@@ -243,8 +243,12 @@ def train_item(s: Song, rng: np.random.Generator, pert: Perturb | None) -> tuple
     return s, f0, u, hs, he, cf
 
 
+LINE_MARGIN = 100  # frames of audio wanted on both sides of a line that is read off in one chunk
+
+
 def infer_items(s: Song, hop: int = CHUNK // 2) -> list[tuple[tuple, np.ndarray]]:
-    """Overlapping chunks covering the song; each unit is read off in the chunk where it is most central.
+    """Overlapping chunks covering the song. A line is read off as a whole in the chunk where it is most
+    central; one that does not fit (very long, or torn apart by Stage A) syllable by syllable.
     Returns (item, positions within the item's units that belong to it)."""
     n = max(1, int(np.ceil(max(0, s.frames - CHUNK) / hop)) + 1)
     f0s = [min(i * hop, max(0, s.frames - CHUNK) // 2 * 2 + (0 if s.frames <= CHUNK else 0)) for i in range(n)]
@@ -252,6 +256,12 @@ def infer_items(s: Song, hop: int = CHUNK // 2) -> list[tuple[tuple, np.ndarray]
     h = np.clip(s.hyp_s / FRAME_MS, 0, s.frames - 1)
     mid = np.array(f0s) + CHUNK / 2
     own = np.abs(h[:, None] - mid[None]).argmin(1)
+    for ln in np.unique(s.line):
+        m = s.line == ln
+        a, b = h[m].min(), h[m].max()
+        i = int(np.abs((a + b) / 2 - mid).argmin())
+        if (i == 0 or a >= f0s[i] + LINE_MARGIN) and (i == len(mid) - 1 or b < f0s[i] + CHUNK - LINE_MARGIN):
+            own[m] = i
     out = []
     for i, f0 in enumerate(f0s):
         if not (own == i).any():

@@ -5,6 +5,7 @@ import pytest
 
 from kugiri.joint import data as D
 from kugiri.joint import decode as K
+from kugiri.joint import train as T
 
 
 def fake_song(kid="k", n=30, seconds=40.0, ssl=16, seed=0):
@@ -65,6 +66,26 @@ def test_infer_items_cover_every_syllable_once():
     assert sum(len(m) for _, m in D.infer_items(short)) == 5
 
 
+def test_infer_items_read_a_line_off_in_one_chunk():
+    s = fake_song(n=90, seconds=100)
+    owner = np.zeros(90, int)
+    for i, (it, m) in enumerate(D.infer_items(s)):
+        owner[it[2][m]] = i
+    assert len(set(owner)) > 1
+    assert all(len(set(owner[s.line == ln])) == 1 for ln in np.unique(s.line))
+    s.line[:] = 0  # one line over the whole song cannot fit: still every syllable once
+    assert sorted(np.concatenate([it[2][m] for it, m in D.infer_items(s)])) == list(range(90))
+
+
+def test_split_line_ends_do_not_pass_the_next_start():
+    s = fake_song(n=4, seconds=20)
+    s.line[:] = 0
+    left = np.stack([logp_at([100, 200], 600), logp_at([150, 580], 600)], 1)
+    right = np.stack([logp_at([300, 400], 600), logp_at([350, 450], 600)], 1)
+    st, en = T.decode_song(s, [(0, np.array([0, 1]), left), (0, np.array([2, 3]), right)])
+    assert st[2] == pytest.approx(3000, abs=2) and en[1] == st[2] and en[3] == pytest.approx(4500, abs=2)
+
+
 def test_infer_items_with_more_syllables_than_fit(monkeypatch):
     monkeypatch.setattr(D, "MAX_UNITS", 24)
     s = fake_song(n=200, seconds=100)
@@ -100,7 +121,6 @@ def test_mel_packing_round_trip():
 
 def test_train_step_learns_and_evaluates():
     torch = pytest.importorskip("torch")
-    from kugiri.joint import train as T
     from kugiri.joint.model import JointModel, boundary_loss
 
     torch.manual_seed(0)
