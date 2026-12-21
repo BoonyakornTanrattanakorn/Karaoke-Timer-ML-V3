@@ -1,0 +1,145 @@
+"""``python -m kugiri.app --song ... --lyrics ... --out ...`` without a window: argument handling, setup, exit codes."""
+
+import sys
+import types
+from pathlib import Path
+
+import pytest
+from apphelp import make_manifest
+
+from kugiri.app import headless as H
+from kugiri.app import provision as PV
+from kugiri.app import worker as W
+from kugiri.app.__main__ import main as app_main
+
+
+@pytest.fixture
+def ready(monkeypatch, tmp_path):
+    """An app folder in which everything is already installed, and a fake engine."""
+    home = tmp_path / "home"
+    aligner = {"config.json": b"{}", "vocab.json": b"{}"}
+    m = make_manifest("http://127.0.0.1:1", aligner, b"zip")
+    d = PV.aligner_dir(home, m)
+    d.mkdir(parents=True)
+    for n, b in aligner.items():
+        (d / n).write_bytes(b)
+    exe = home / "tools" / "ffmpeg" / "1.0" / ("ffmpeg.exe" if sys.platform == "win32" else "ffmpeg")
+    exe.parent.mkdir(parents=True)
+    exe.write_bytes(b"x")
+    monkeypatch.setenv("KUGIRI_APP_HOME", str(home))
+    monkeypatch.delenv("KUGIRI_REFINER", raising=False)
+    monkeypatch.setattr(H, "load_manifest", lambda: m)
+    monkeypatch.setattr("kugiri.app.ffmpeg.shutil.which", lambda n: None)
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr("kugiri.config.DATA_DIR", tmp_path / "nodata")
+    calls = []
+
+    class FakeEngine:
+        def run(self, job, *, post, cancel):
+            calls.append(job)
+            post(W.Msg("stage", {"index": 1, "total": 5, "text": "Starting up"}))
+            job.out.write_text("ass", encoding="utf-8")
+            return W.Result(job.out, 4, 1, False, "cpu", ["Fine timing was not applied."], {})
+
+    monkeypatch.setattr(H, "Engine", FakeEngine)
+    song = tmp_path / "s.flac"
+    song.write_bytes(b"x")
+    lyr = tmp_path / "l.txt"
+    lyr.write_text("[Chorus]\nki mi no na ma e\n[00:01.00]sa yo na ra\n", encoding="utf-8")
+    return types.SimpleNamespace(home=home, calls=calls, song=song, lyr=lyr, out=tmp_path / "o.ass", tmp=tmp_path, m=m)
+
+
+def test_check_only_reports_without_downloading(ready, capsys):
+    assert H.main(["--check-only"]) == 0
+    out = capsys.readouterr().out
+    assert "ffmpeg (reads your song): ready" in out and "Listening model (finds where words are sung): ready" in out
+    assert "Fine-timing model: missing" in out  # nothing published, none local
+
+
+def test_full_run_cleans_the_lyrics_and_reports(ready, capsys):
+    rc = H.main(["--song", str(ready.song), "--lyrics", str(ready.lyr), "--out", str(ready.out), "--device", "cpu"])
+    cap = capsys.readouterr()
+    assert rc == 0 and ready.out.exists()
+    job = ready.calls[0]
+    assert job.lyrics == ["ki mi no na ma e", "sa yo na ra"] and job.device == "cpu" and job.song == ready.song
+    assert "Left out" in cap.err or "section tag" in cap.err  # the cleaning is shown, not silent
+    assert "wrote" in cap.out and "Timed 4 lines. 1 is marked CHECK." in cap.out and "CHECK means" in cap.out
+    assert "note: Fine timing was not applied." in cap.out
+
+
+def test_refuses_to_overwrite_unless_asked(ready, capsys):
+    ready.out.write_text("old")
+    args = ["--song", str(ready.song), "--lyrics", str(ready.lyr), "--out", str(ready.out)]
+    assert H.main(args) == 1 and ready.out.read_text() == "old" and not ready.calls
+    assert H.main(args + ["--overwrite"]) == 0 and ready.out.read_text() == "ass"
+
+
+def test_all_three_paths_are_needed(ready, capsys):
+    assert H.main(["--song", str(ready.song)]) == 1
+    assert "all needed" in capsys.readouterr().err
+
+
+def test_explicit_refiner_option_is_used(ready):
+    model = ready.tmp / "m.pt"
+    model.write_bytes(b"x")
+    assert H.main(["--song", str(ready.song), "--lyrics", str(ready.lyr), "--out", str(ready.out), "--refiner", str(model)]) == 0
+    assert ready.calls[0].refiner == model
+
+
+def test_engine_errors_give_exit_code_1_and_a_message(ready, monkeypatch, capsys):
+    from kugiri.app.errors import UserError
+
+    class Bad:
+        def run(self, job, *, post, cancel):
+            raise UserError("The graphics card ran out of memory.", "gpu", "details here")
+
+    monkeypatch.setattr(H, "Engine", Bad)
+    assert H.main(["--song", str(ready.song), "--lyrics", str(ready.lyr), "--out", str(ready.out)]) == 1
+    assert "ran out of memory" in capsys.readouterr().err
+
+
+def test_setup_runs_first_when_things_are_missing(ready, monkeypatch, capsys):
+    import shutil
+
+    shutil.rmtree(ready.home / "tools")
+    seen = {}
+
+    def fake_run_setup(home, m, **kw):
+        seen["called"] = True
+        kw["progress"]("ffmpeg", 5, 10)
+        exe = home / "tools" / "ffmpeg" / "1.0" / "ffmpeg.exe"
+        exe.parent.mkdir(parents=True)
+        exe.write_bytes(b"x")
+        return PV.SetupResult()
+
+    monkeypatch.setattr(PV, "run_setup", fake_run_setup)
+    assert H.main(["--song", str(ready.song), "--lyrics", str(ready.lyr), "--out", str(ready.out)]) == 0
+    assert seen["called"] and "50%" in capsys.readouterr().err
+
+
+def test_failed_setup_is_exit_code_2(ready, monkeypatch, capsys):
+    import shutil
+
+    from kugiri.app.errors import UserError
+
+    shutil.rmtree(ready.home / "tools")
+    monkeypatch.setattr(PV, "run_setup", lambda *a, **k: PV.SetupResult({"ffmpeg": UserError("no internet", "network")}))
+    assert H.main(["--setup-only"]) == 2
+    assert "no internet" in capsys.readouterr().err
+
+
+def test_dispatch_between_window_and_headless(monkeypatch):
+    got = {}
+    monkeypatch.setattr("kugiri.app.headless.main", lambda a: got.setdefault("headless", a) and 0)
+    import kugiri.app.gui as gui
+
+    monkeypatch.setattr(gui, "run_gui", lambda: got.setdefault("gui", True) and 0)
+    app_main(["--song", "a", "--lyrics", "b", "--out", "c"])
+    app_main([])
+    assert got["headless"][0] == "--song" and got["gui"] is True
+
+
+def test_default_output_path_is_next_to_the_song():
+    from kugiri.app.gui import default_output
+
+    assert default_output(Path("C:/music/My Song.flac")) == Path("C:/music/My Song.ass")
