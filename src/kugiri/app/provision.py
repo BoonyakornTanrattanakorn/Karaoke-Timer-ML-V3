@@ -19,9 +19,8 @@ from kugiri.app import ffmpeg as FF
 from kugiri.app import refiner as RF
 from kugiri.app.download import DownloadError, ensure_free_space, human_bytes
 from kugiri.app.download import download_file
-from kugiri.app.errors import Cancelled, UserError
+from kugiri.app.errors import UserError
 from kugiri.app.manifest import FileSpec, Manifest
-from kugiri.app.store import Settings
 
 ORDER = ("ffmpeg", "refiner", "aligner")  # small first: quick feedback, and the big one resumes alone
 LABELS = {"ffmpeg": "ffmpeg (reads your song)", "aligner": "Listening model (finds where words are sung)",

@@ -8,7 +8,7 @@ import threading
 import zipfile
 
 import pytest
-from apphelp import make_manifest, serve, sha
+from apphelp import make_manifest, serve
 
 from kugiri.app import ffmpeg as FF
 from kugiri.app import manifest as MF

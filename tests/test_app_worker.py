@@ -1,6 +1,5 @@
 """Worker: messages, cancel, loaded models kept between songs, error mapping. The models are fakes."""
 
-import sys
 import threading
 import types
 from pathlib import Path

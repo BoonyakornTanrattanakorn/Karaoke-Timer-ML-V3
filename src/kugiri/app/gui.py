@@ -18,7 +18,6 @@ import tkinter.font as tkfont
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
-from kugiri.app import ffmpeg as FF
 from kugiri.app import lyrics as LY
 from kugiri.app import provision as PV
 from kugiri.app import refiner as RF

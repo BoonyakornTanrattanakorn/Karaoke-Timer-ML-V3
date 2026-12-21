@@ -1,6 +1,5 @@
 """Downloader: resume, bad checksum, cancel, dropped connections, half-written files. Local server, no internet."""
 
-import os
 import threading
 from pathlib import Path
 

@@ -2,8 +2,6 @@
 
 from pathlib import Path
 
-import pytest
-
 from kugiri.app import refiner as RF
 from kugiri.app.manifest import FileSpec, RefinerSpec
 from kugiri.app.store import Settings, load_settings, save_settings
