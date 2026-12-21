@@ -120,7 +120,18 @@ def cached_split_songs_meta(cache: Path | None, run_dir: Path, splits: list[str]
                             half_ms: int = 320, gap_hint: bool = False, limit: int = 0, **kw) -> list[SongData]:
     """``load_split_songs_meta`` stored in a pickle: reading 21,500 songs from a hard disk takes long, and every
     seed / resume needs the same list. A cache made with other settings is rebuilt. It does not notice changed
-    Stage A results: delete the file after re-running Stage A."""
+    Stage A results: delete the file after re-running Stage A. Without ``limit`` the excluded songs are stored too
+    and dropped afterwards, so a new exclusion list does not mean reading everything again."""
+    drop: set[str] = set()
+    if cache is not None and not limit:
+        drop, exclude_kids = set(exclude_kids or ()), None
+
+    def keep(songs: list[SongData]) -> list[SongData]:
+        out = [s for s in songs if s.kid not in drop]
+        if len(out) != len(songs):
+            log(f"{'+'.join(splits)}: excluded {len(songs) - len(out)} songs via --exclude-kids")
+        return out
+
     key = {
         "run_dir": str(Path(run_dir).resolve()), "splits": list(splits), "kmbase": str(Path(kmbase).resolve()),
         "splits_sha": hashlib.sha256(Path(splits_file).read_bytes()).hexdigest(), "sources": list(sources),
@@ -132,7 +143,7 @@ def cached_split_songs_meta(cache: Path | None, run_dir: Path, splits: list[str]
             if pickle.load(f) == key:
                 songs = pickle.load(f)
                 log(f"{'+'.join(splits)}: {len(songs)} songs from {cache}")
-                return songs
+                return keep(songs)
         log(f"{cache} was made with other settings, rebuilding")
     songs = load_split_songs_meta(run_dir, splits, splits_file, kmbase, sources, log=log, exclude_kids=exclude_kids,
                                   half_ms=half_ms, gap_hint=gap_hint, limit=limit, **kw)
@@ -142,7 +153,7 @@ def cached_split_songs_meta(cache: Path | None, run_dir: Path, splits: list[str]
             pickle.dump(songs, f, protocol=pickle.HIGHEST_PROTOCOL)
 
         write_durable(cache, write)
-    return songs
+    return keep(songs)
 
 
 def load_split_songs_meta(

@@ -363,7 +363,10 @@ def test_meta_cache_is_reused_and_rebuilt_on_other_settings(tmp_path):
     np.testing.assert_array_equal(first[1].hyp_start, again[1].hyp_start)
     assert again[1].emis is None and again[1].feats == []
     fewer, log3 = load(exclude_kids={"train_01"})
-    assert "rebuilding" in log3 and [s.kid for s in fewer] == ["train_00", "train_02", "train_03"]
+    assert "4 songs from" in log3 and "excluded 1 songs" in log3  # only filtered, nothing is read again
+    assert [s.kid for s in fewer] == ["train_00", "train_02", "train_03"]
+    assert len(load()[0]) == 4  # the excluded song is still in the cache
+    assert "rebuilding" in load(half_ms=200)[1]
 
 
 def _hold_pool(meta, pids) -> None:
