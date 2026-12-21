@@ -394,3 +394,32 @@ def test_busy_workers_exit_when_the_main_process_is_killed(tmp_path):
     for p in alive:
         p.kill()
     assert not alive
+
+
+def test_read_songs_matches_hydrate_song(tmp_path):
+    run_dir, feats_dir, kmbase, splits_file, _ = _write_synth_dataset(tmp_path, n_train=3, n_val=1, n_lines=2)
+    meta = _load_meta_train(run_dir, feats_dir, kmbase, splits_file, workers=1)
+    got = S.read_songs(meta)
+    for a, b in zip(got, [D.hydrate_song(s) for s in meta], strict=True):
+        assert a.kid == b.kid
+        np.testing.assert_array_equal(a.feats[0], b.feats[0])
+        np.testing.assert_array_equal(a.emis, b.emis)
+    assert S.read_songs(got) == got  # nothing left to read
+
+
+def test_probs_copy_gives_the_same_songs(tmp_path):
+    from kugiri.refine import probs as P
+
+    run_dir, feats_dir, kmbase, splits_file, _ = _write_synth_dataset(tmp_path, n_train=3, n_val=1, n_lines=2)
+    meta = _load_meta_train(run_dir, feats_dir, kmbase, splits_file, workers=1)
+    want = [D.hydrate_song(s).emis for s in meta]
+    out = tmp_path / "other_disk"
+    out.mkdir()
+    with pytest.raises(ValueError):
+        P.use_probs_dir(meta, out)
+    P.convert(sorted(run_dir.glob("*.emission.npy")), out)
+    assert P.use_probs_dir(meta, out) == 3 and all(s.emis_path.parent == out for s in meta)
+    for got in (S.read_songs(meta), [D.hydrate_song(s) for s in meta]):
+        for a, b in zip(got, want, strict=True):
+            assert a.emis.dtype == np.float16
+            np.testing.assert_array_equal(a.emis, b)

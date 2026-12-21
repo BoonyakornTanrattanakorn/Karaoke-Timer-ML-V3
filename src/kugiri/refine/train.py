@@ -91,6 +91,42 @@ class TrainConfig:
     amp: bool = False  # bfloat16 autocast in the training forward pass (faster on a shared GPU)
 
 
+class Uploader:
+    """Copies batch arrays to the device without waiting for the GPU.
+
+    On CUDA the arrays go through a few reused page-locked buffers, so the next batch is prepared while the
+    GPU still works on the previous ones. The source arrays may be reused as soon as the call returns.
+    """
+
+    def __init__(self, device: str, slots: int = 3) -> None:
+        self.device = device
+        self.cuda = str(device).startswith("cuda")
+        self._bufs: list[dict] = [{} for _ in range(slots)]
+        self._done: list = [None] * slots
+        self._i = 0
+
+    def __call__(self, **arrays: np.ndarray) -> dict:
+        import torch
+
+        if not self.cuda:
+            return {k: torch.from_numpy(v).to(self.device) for k, v in arrays.items()}
+        i, self._i = self._i, (self._i + 1) % len(self._bufs)
+        if self._done[i] is not None:
+            self._done[i].synchronize()  # the GPU may still be reading this slot
+        out = {}
+        for k, v in arrays.items():
+            src = torch.from_numpy(v)
+            buf = self._bufs[i].get(k)
+            if buf is None or buf.dtype != src.dtype or buf.shape[1:] != src.shape[1:] or len(buf) < len(src):
+                buf = self._bufs[i][k] = torch.empty(src.shape, dtype=src.dtype, pin_memory=True)
+            view = buf[:len(src)]
+            view.copy_(src)
+            out[k] = view.to(self.device, non_blocking=True)
+        self._done[i] = torch.cuda.Event()
+        self._done[i].record()
+        return out
+
+
 def lower_priority() -> None:
     from kugiri.refine.infer import _lower_priority
 
@@ -265,6 +301,7 @@ def train_model(train: list[SongData], val: list[SongData], cfg: TrainConfig, ou
                 f"line-end MAE {base_val['a_line_mae']:.1f}")
 
     stream_pool: StreamPool | None = None
+    upload = Uploader(device)
     try:
         if stream:
             stream_pool = StreamPool(
@@ -320,20 +357,20 @@ def train_model(train: list[SongData], val: list[SongData], cfg: TrainConfig, ou
                 )
                 ep_steps_expected = steps_per_epoch
 
-            tot, cnt = 0.0, 0
+            # summed on the device: reading the loss after every step would make the CPU wait for the GPU
+            tot, cnt = torch.zeros((), dtype=torch.float64, device=device), 0
             seen_bounds = 0
             for b in batch_iter:
                 global_step += 1
                 seen_bounds += int(b.sig.shape[0])
                 if b.valid.any():
-                    sig_t = torch.from_numpy(b.sig).to(device)
+                    t = upload(sig=b.sig, cls=b.cls, kind=b.kind, scal=b.scal, label=b.label, valid=b.valid)
+                    sig_t = t["sig"]
                     if sig_t.dtype != torch.float32:
                         sig_t = sig_t.float()
                     with torch.autocast(device_type="cuda", dtype=torch.bfloat16, enabled=cfg.amp and str(device).startswith("cuda")):
-                        logits = model(sig_t, torch.from_numpy(b.cls).to(device),
-                                       torch.from_numpy(b.kind).to(device), torch.from_numpy(b.scal).to(device))
-                    lab = torch.from_numpy(b.label).to(device)
-                    ok = torch.from_numpy(b.valid).to(device)
+                        logits = model(sig_t, t["cls"], t["kind"], t["scal"])
+                    lab, ok = t["label"], t["valid"]
                     loss = -(lab * torch.log_softmax(logits.float(), dim=1)).sum(1)
                     loss = (loss * ok).sum() / ok.sum().clamp(min=1)
                     opt.zero_grad(set_to_none=True)
@@ -342,17 +379,18 @@ def train_model(train: list[SongData], val: list[SongData], cfg: TrainConfig, ou
                     opt.step()
                     if sched.last_epoch < total - 1:
                         sched.step()
-                    tot += float(loss.detach()) * int(ok.sum())
-                    cnt += int(ok.sum())
+                    n_ok = int(b.valid.sum())
+                    tot += loss.detach().double() * n_ok
+                    cnt += n_ok
                 now = time.perf_counter()
                 if now - t_prog >= progress_every:
                     rate = seen_bounds / max(now - t0, 1e-6)
-                    log(f"[{global_step}/{total}] epoch-{ep} loss {tot / max(cnt, 1):.3f} {rate:.0f} b/s")
+                    log(f"[{global_step}/{total}] epoch-{ep} loss {float(tot) / max(cnt, 1):.3f} {rate:.0f} b/s")
                     t_prog = now
 
             row = {
                 "epoch": ep,
-                "train_loss": tot / max(cnt, 1),
+                "train_loss": float(tot) / max(cnt, 1),
                 "seconds": time.perf_counter() - t0,
                 "n_items": seen_bounds,
                 "rate_bps": seen_bounds / max(time.perf_counter() - t0, 1e-6),
@@ -592,6 +630,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--meta-cache", type=Path, default=None,
                     help="streaming: pickle of the loaded song metadata, reused by later seeds / resumes "
                     "(delete it after re-running Stage A)")
+    ap.add_argument("--probs-dir", type=Path, default=None,
+                    help="streaming: read the Stage A probabilities from this copy (kugiri.refine.probs), e.g. on "
+                    "another disk than the features")
     ap.add_argument("--progress-every", type=float, default=30.0,
                     help="minimum seconds between in-epoch progress lines")
     a = ap.parse_args(argv)
@@ -623,6 +664,10 @@ def main(argv: list[str] | None = None) -> int:
         train = cached_split_songs_meta(a.meta_cache, run_dir, ["train"], a.splits_file, a.kmbase, sources,
                                         limit=a.limit_songs, half_ms=a.half_ms, log=log, gap_hint=a.gap_hint,
                                         workers=a.workers, exclude_kids=exclude, progress_every=a.progress_every)
+        if a.probs_dir:
+            from kugiri.refine.probs import use_probs_dir
+
+            use_probs_dir(train, a.probs_dir, log=log)
     else:
         train = load_split_songs(run_dir, ["train"], a.splits_file, a.kmbase, sources, limit=a.limit_songs,
                                  half_ms=a.half_ms, log=log, gap_hint=a.gap_hint, exclude_kids=exclude)

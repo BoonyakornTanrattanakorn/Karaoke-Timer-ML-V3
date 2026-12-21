@@ -4,8 +4,8 @@ Designed for ~21,500 songs stored on a SATA hard disk:
 - Metadata-only ``SongData`` in the main process (no emission or mel arrays in RAM).
 - Startup metadata loading uses a small spawn-safe process pool with progress lines.
 - Each epoch walks a seeded song permutation cursor across epochs (every song used before any repeats).
-- Songs are grouped into pools (default 64). Workers read each song of a pool sequentially as whole files
-  (avoiding millions of random mmap seeks on HDD), shuffle all selected boundaries in the pool, and build
+- Songs are grouped into pools (default 64). Workers read each song of a pool as whole files,
+  from all disks at the same time (``read_songs``), shuffle all selected boundaries in the pool, and build
   batches via ``dataset.make_batch`` into zero-copy shared-memory slots.
 - Pools are grouped into fixed waves of size ``interleave`` (independent of ``workers``), and batches are
   emitted in round-robin order across the wave. Each worker receives a fixed subset of the wave's pools
@@ -17,16 +17,18 @@ Designed for ~21,500 songs stored on a SATA hard disk:
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import math
 import multiprocessing as mp
+import os
 import pickle
 import queue
 import threading
 import time
 import traceback
-from concurrent.futures import ProcessPoolExecutor, as_completed
-from dataclasses import dataclass
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor, as_completed
+from dataclasses import dataclass, replace
 from multiprocessing.shared_memory import SharedMemory
 from pathlib import Path
 from typing import Iterator, Sequence
@@ -38,10 +40,10 @@ from kugiri.refine.dataset import (
     Batch,
     SongData,
     coverage,
-    hydrate_song,
     load_song_meta,
     make_batch,
 )
+from kugiri.refine.probs import load_probs
 
 
 def read_exclude_kids(path: Path | None) -> set[str]:
@@ -382,14 +384,54 @@ class BatchCfg:
     epoch: int = 1
 
 
+@functools.lru_cache(maxsize=None)
+def _dir_disk(folder: str) -> int:
+    return os.stat(folder).st_dev  # follows junctions, so it is the disk that really holds the files
+
+
+def disk_of(path: Path) -> int:
+    return _dir_disk(str(Path(path).parent))
+
+
+def _song_paths(song: SongData) -> list[Path]:
+    paths = [] if song.feats else list(song.feat_paths)
+    if song.emis is None and song.emis_path is not None:
+        paths.append(song.emis_path)
+    return paths
+
+
+def read_songs(songs: Sequence[SongData]) -> list[SongData]:
+    """``hydrate_song`` for many songs with one thread per disk, so that all disks are busy at the same time."""
+    jobs: dict[int, list[Path]] = {}
+    mel = {p for s in songs for p in s.feat_paths}
+    for s in songs:
+        for p in _song_paths(s):
+            jobs.setdefault(disk_of(p), []).append(p)
+
+    def read(disk: int) -> dict[Path, np.ndarray]:
+        return {p: np.load(p) if p in mel else load_probs(p) for p in jobs[disk]}
+
+    data: dict[Path, np.ndarray] = {}
+    if jobs:
+        with ThreadPoolExecutor(len(jobs)) as ex:
+            for part in ex.map(read, jobs):
+                data.update(part)
+    out = []
+    for s in songs:
+        feats = s.feats or [data.pop(p) for p in s.feat_paths]
+        emis = s.emis
+        if emis is None and s.emis_path is not None:
+            emis = data.pop(s.emis_path)
+        out.append(s if feats is s.feats and emis is s.emis else replace(s, feats=feats, emis=emis))
+    return out
+
+
 def prepare_pool_state(spec: PoolSpec, cfg: BatchCfg) -> tuple[int, list[SongData], list[tuple[int, int]], np.random.Generator]:
-    """Hydrate every song in the pool sequentially, mix all selected boundaries with the pool RNG."""
+    """Read every song in the pool, mix all selected boundaries with the pool RNG."""
     rng = np.random.default_rng(spec.seed)
-    hydrated: list[SongData] = []
+    hydrated = read_songs(spec.songs)
     items: list[tuple[int, int]] = []  # (local_song_idx, boundary_idx)
-    for local_i, (g_idx, s) in enumerate(zip(spec.song_indices, spec.songs)):
-        hs = hydrate_song(s)
-        hydrated.append(hs)
+    for local_i, (g_idx, hs) in enumerate(zip(spec.song_indices, hydrated)):
         b_idx = select_song_boundaries(
             hs, g_idx, cfg.kinds, only_ok=cfg.only_ok, max_per_song=cfg.max_per_song,
             seed=cfg.base_seed, epoch=cfg.epoch,

@@ -239,7 +239,9 @@ def hydrate_song(song: SongData) -> SongData:
         feats = [np.load(p) for p in song.feat_paths]
     emis = song.emis
     if emis is None and song.emis_path is not None:
-        emis = np.exp(np.load(song.emis_path)).astype(np.float16)
+        from kugiri.refine.probs import load_probs
+
+        emis = load_probs(song.emis_path)
     if feats is song.feats and emis is song.emis:
         return song
     return replace(song, feats=feats, emis=emis)
