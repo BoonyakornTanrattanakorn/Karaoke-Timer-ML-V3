@@ -9,13 +9,15 @@ is centred at ``j * 5`` ms):
 64 mel bands each, 30 Hz .. 11.5 kHz, so the array is ``[T, 128]``. Values are loudness-normalised
 per song (``(ln power - p99.5) / 8 + 1``, clipped to ``>= -2``) so quiet and loud songs look alike.
 
-    uv run python -m kugiri.refine.features --kids-file data/manifest/pilot_kids.txt [--source mix|vocals]
+    uv run python -m kugiri.refine.features --kids-file data/manifest/pilot_kids.txt [--source mix|vocals] [--workers 4]
 """
 
 from __future__ import annotations
 
 import argparse
 import sys
+from contextlib import nullcontext
+from multiprocessing import Pool
 from pathlib import Path
 
 import numpy as np
@@ -94,26 +96,49 @@ def ensure_features(kid: str, source: str = "mix", *, feats_dir: Path = FEATS_DI
     return build_features(a, p)
 
 
+def _build_one(job: tuple[str, str, bool]) -> str:
+    """Worker: build one song, return a one-word-first status for the progress line."""
+    kid, source, force = job
+    src, out = source_audio(kid, source), feat_path(kid, source)
+    if out.exists() and not force:
+        return "cached"
+    if not src.exists():
+        return f"SKIPPED no {source} audio"
+    try:
+        build_features(src, out, force=force)
+    except Exception as e:  # one broken file must not stop thousands of others
+        return f"SKIPPED {type(e).__name__}: {e}"
+    return "built"
+
+
+def _init_worker() -> None:
+    import torch
+
+    from kugiri.refine.infer import _lower_priority
+
+    torch.set_num_threads(1)
+    _lower_priority()
+
+
 def main(argv: list[str] | None = None) -> int:
     from kugiri.eval.run import read_kids
+    from kugiri.keepawake import keep_awake
 
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--kids-file", type=Path, default=MANIFEST_DIR / "pilot_kids.txt")
     ap.add_argument("--source", choices=("mix", "vocals"), default="mix")
     ap.add_argument("--force", action="store_true")
+    ap.add_argument("--workers", type=int, default=1, help="processes (each single-threaded, below-normal priority)")
     a = ap.parse_args(argv)
+    keep_awake()
     kids = read_kids(a.kids_file)
-    n_ok = 0
-    for i, kid in enumerate(kids, 1):
-        src = source_audio(kid, a.source)
-        if not src.exists():
-            print(f"[{i}/{len(kids)}] {kid} no {a.source} audio, skipped", flush=True)
-            continue
-        build_features(src, feat_path(kid, a.source), force=a.force)
-        n_ok += 1
-        if i % 20 == 0:
-            print(f"[{i}/{len(kids)}] built", flush=True)
-    print(f"{n_ok}/{len(kids)} songs have {a.source} features")
+    jobs = [(kid, a.source, a.force) for kid in kids]
+    n_bad = 0
+    with Pool(a.workers, initializer=_init_worker) if a.workers > 1 else nullcontext() as pool:
+        for i, (kid, msg) in enumerate(zip(kids, pool.imap(_build_one, jobs) if pool else map(_build_one, jobs)), 1):
+            n_bad += msg.startswith("SKIPPED")
+            print(f"[{i}/{len(kids)}] {kid} {msg}", flush=True)
+    print(f"{len(kids) - n_bad}/{len(kids)} songs have {a.source} features")
     return 0
 
 

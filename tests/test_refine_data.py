@@ -256,3 +256,17 @@ def test_coverage_asymmetric():
     wide = D.coverage([song], 300, 2000)
     assert wide["end_line"] == 1.0
     assert D.coverage([song], 20, 20)["end_line"] <= wide["end_line"]
+
+
+def test_build_one_reports_missing_broken_and_cached(tmp_path, monkeypatch):
+    audio, feats = tmp_path / "audio", tmp_path / "feats"
+    audio.mkdir()
+    (audio / "broken.flac").write_bytes(b"not audio")
+    monkeypatch.setattr(F, "source_audio", lambda kid, source: audio / f"{kid}.flac")
+    monkeypatch.setattr(F, "feat_path", lambda kid, source: feats / f"{kid}.npy")
+    assert F._build_one(("gone", "mix", False)).startswith("SKIPPED no mix audio")
+    assert F._build_one(("broken", "mix", False)).startswith("SKIPPED ")
+    assert not (feats / "broken.npy").exists()
+    feats.mkdir(exist_ok=True)
+    (feats / "done.npy").write_bytes(b"x")
+    assert F._build_one(("done", "mix", False)) == "cached"
