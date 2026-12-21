@@ -19,7 +19,7 @@ def test_launcher_has_windows_line_endings_and_no_admin_steps():
     raw = LAUNCHER.read_bytes()
     assert raw.count(b"\r\n") == raw.count(b"\n") > 50
     text = raw.decode("ascii")  # plain ASCII: runs in any console code page
-    assert "--frozen" in text and "--no-dev" in text and "--extra app" in text
+    assert "--frozen" in text and "--inexact" in text and "--no-dev" in text and "--extra app" in text
     assert "runas" not in text.lower() and "-Verb" not in text
 
 
@@ -82,7 +82,7 @@ def test_uv_on_path_syncs_frozen_and_starts_the_app(box, started):
     r = run(box)
     assert r.returncode == 0, r.stdout + r.stderr
     calls = box.log.read_text().splitlines()
-    assert calls == ["uv sync --frozen --no-dev --extra app"]
+    assert calls == ["uv sync --frozen --inexact --no-dev --extra app"]
     assert "Step 1 of 3: uv found" in r.stdout and "Step 3 of 3" in r.stdout
     import time
 

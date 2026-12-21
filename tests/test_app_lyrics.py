@@ -86,13 +86,12 @@ def test_nothing_is_dropped_silently():
 
 def test_japanese_lines_are_converted_to_clean_lowercase_romaji():
     ln = prep("君を愛してる").lines[0]
-    assert ln.text == "kimi o ai shiteru"  # wo -> o (particle as sung), lower case
+    assert ln.text == "kimi wo ai shiteru"  # lower case
     assert ln.kind == "converted" and ln.original == "君を愛してる" and not ln.warn
 
 
 def test_the_particle_o_follows_the_constant():
-    assert LY.WO == "o"
-    assert LY._tidy_romaji("Kimi wo wo-kuru wonder") == "kimi o o kuru wonder"
+    assert LY._tidy_romaji("Kimi wo wo-kuru wonder") == "kimi wo wo kuru wonder"
 
 
 def test_latin_words_inside_a_japanese_line_are_untouched():
@@ -148,12 +147,12 @@ def real():
 
 
 @pytest.mark.parametrize("jp,romaji", [
-    ("君を愛してる", "kimi o aishiteru"),
+    ("君を愛してる", "kimi wo aishiteru"),
     ("私は東京へ行く", "watashi wa toukyou e iku"),
     ("ありがとうございます", "arigatou gozaimasu"),
-    ("コーヒーを飲もう", "koohii o nomou"),
+    ("コーヒーを飲もう", "koohii wo nomou"),
     ("お父さん、おはよう", "otousan ohayou"),
-    ("「さよなら」を言えなくて", "sayonara o ienakute"),
+    ("「さよなら」を言えなくて", "sayonara wo ienakute"),
     ("明日は晴れるかな", "ashita wa hareru ka na"),
 ])
 def test_real_conversion(real, jp, romaji):

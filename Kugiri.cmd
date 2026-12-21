@@ -44,7 +44,8 @@ echo   Step 2 of 3: checking the program's parts.
 echo   The first time this downloads several gigabytes (mostly PyTorch) and can take
 echo   a while. Later starts take a few seconds. Please leave this window open.
 echo.
-call "%UV%" sync --frozen --no-dev --extra app
+rem --inexact: only add what is missing, so a developer's checkout keeps its other tools
+call "%UV%" sync --frozen --inexact --no-dev --extra app
 if errorlevel 1 goto sync_failed
 if not exist ".venv" goto fail_sync
 echo ok> ".venv\kugiri-sync-ok"

@@ -677,6 +677,10 @@ class KugiriApp:
     def _clear_result(self) -> None:
         for w in self.result_box.winfo_children():
             w.destroy()
+        self.detail.configure(state="normal")
+        self.detail.delete("1.0", "end")
+        self.detail.configure(state="disabled")
+        self.detail.grid_remove()
         self.result = None
 
     def _show_result(self, r: Result) -> None:

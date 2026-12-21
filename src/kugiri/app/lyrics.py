@@ -9,7 +9,8 @@
 
    * the readings are the written kana readings, so a long vowel is written as the kana are (``toukyou``,
      ``koohii``), never with a macron (a macron is one character for two mora and cannot be cut);
-   * particles as sung: は -> ``wa``, へ -> ``e``, を -> ``o`` (see :data:`WO`);
+   * particles as sung: は -> ``wa``, へ -> ``e``; を is ``wo``, the spelling of the karaoke
+     files the models were trained on;
    * all lower case (UPPER-CASE words are read as English by the syllabifier), no punctuation.
 
    MeCab guesses readings from context and gets some song lyrics wrong, so the window shows the result in an
@@ -24,8 +25,6 @@ import re
 import unicodedata
 from dataclasses import dataclass, field
 from typing import Protocol
-
-WO = "o"  # how the particle を is written. The Karaoke Mugen references write "wo"; the app asks for "o".
 
 _KANA = "\u3041-\u3096\u30a1-\u30fa\u30fc\u31f0-\u31ff"
 _KANJI = "\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\u3005\u3006\u3007\u303b"
@@ -185,7 +184,6 @@ KANA_FIXES = {"お父さん": "おとうさん", "お母さん": "おかあさ�
 
 def _tidy_romaji(s: str) -> str:
     s = s.lower().replace("\u2019", "'")
-    s = re.sub(r"\bwo\b", WO, s)
     s = re.sub(r"[^\w' ]+|_", " ", s)  # punctuation is not sung; a hyphen between words becomes a space.
     # (letters the converter could not read, e.g. a rare kanji, stay so the preview can flag them)
     return re.sub(r" +", " ", s).strip()
