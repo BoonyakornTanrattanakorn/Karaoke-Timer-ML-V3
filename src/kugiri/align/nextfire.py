@@ -42,6 +42,7 @@ Emissions (``emission`` arrays, log-probabilities, shape ``[T, V]``, 20 ms frame
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import math
 import os
@@ -120,10 +121,20 @@ def load_audio_16k(path: str | Path) -> np.ndarray:
 
 
 class NextFireEmitter:
-    """Callable ``wav16 (float32 [N]) -> log-probs float32 [T, V]``; model loaded lazily."""
+    """Callable ``wav16 (float32 [N]) -> log-probs float32 [T, V]``; model loaded lazily.
 
-    def __init__(self, device: str | None = None, model_id: str = MODEL_ID):
+    ``gpu_lock``: lock file shared by parallel processes, so only one runs the model at a time (two long
+    songs together do not fit in 8 GB)."""
+
+    def __init__(self, device: str | None = None, model_id: str = MODEL_ID, gpu_lock: str | Path | None = None):
         import torch
+
+        if gpu_lock is None:
+            self._lock: Any = contextlib.nullcontext()
+        else:
+            from filelock import FileLock
+
+            self._lock = FileLock(str(gpu_lock))
 
         self.model_id = model_id
         self.device = device or ("cuda" if torch.cuda.is_available() else "cpu")
@@ -154,10 +165,18 @@ class NextFireEmitter:
         self._load()
         inputs = self._processor(audio=wav16, sampling_rate=SAMPLE_RATE, return_tensors="pt")
         inputs = {k: v.half() if self.half and v.is_floating_point() else v for k, v in inputs.items()}
-        with torch.inference_mode():
-            logits = self._model(**{k: v.to(self.device) for k, v in inputs.items()}).logits.float()
-            emission = torch.nn.functional.log_softmax(logits, dim=-1)
-        return emission[0].float().cpu().numpy()
+        with self._lock:
+            try:
+                with torch.inference_mode():
+                    logits = self._model(**{k: v.to(self.device) for k, v in inputs.items()}).logits.float()
+                    out = torch.nn.functional.log_softmax(logits, dim=-1)[0].float().cpu().numpy()
+                    del logits
+            finally:
+                # Songs of different lengths otherwise pile up reserved blocks until they spill into shared
+                # memory (several times slower), and the next process needs the room.
+                if self.half:
+                    torch.cuda.empty_cache()
+        return out
 
 
 def emit_chunked(

@@ -17,6 +17,8 @@ Layout of ``data/runs/<run_name>/``:
 ``--mode robust`` is Stage A v2 (kugiri.align.robust); ``--emissions-from <run dir>`` re-decodes the cached
 emissions of an earlier run on CPU instead of running the model, ``--reflag`` re-applies the line flag model to
 cached hypotheses of a robust run (no re-alignment).
+``--shard I/N`` processes every N-th kid, so N processes can fill one run dir (they take turns on the GPU).
+A shard writes ``scores.shard_I.parquet``; rerun without ``--shard`` afterwards for the full scores and summary.
 Hypothesis ends are snapped to the next syllable start (yohane's ``make_ass`` convention) unless
 ``--no-snap``; the gap-only / line-end metrics are the meaningful offset numbers.
 """
@@ -52,6 +54,17 @@ def read_kids(path: str | Path) -> list[str]:
         if s:
             out.append(s)
     return out
+
+
+def parse_shard(s: str) -> tuple[int, int]:
+    """``"0/3"`` -> (0, 3)."""
+    try:
+        i, n = (int(x) for x in s.split("/"))
+    except ValueError:
+        i, n = 0, 0
+    if not 0 <= i < n:
+        raise argparse.ArgumentTypeError(f"--shard wants I/N with 0 <= I < N, got {s!r}")
+    return i, n
 
 
 def audio_path_for(kid: str, source: str, audio_dir: Path = AUDIO_DIR, vocals_dir: Path = VOCALS_DIR) -> Path:
@@ -137,11 +150,14 @@ def run(
     align_fn: Any = None,
     emissions_from: Path | None = None,
     reflag: bool = False,
+    shard: tuple[int, int] | None = None,
 ) -> dict:
     """Process ``kids`` (resumable) and return ``aggregate()`` output. ``align_fn``/``emitter`` are for tests.
     ``emissions_from``: decode the cached emissions of that run dir instead of running the model."""
     from kugiri.align import nextfire
 
+    if shard is not None:
+        kids = kids[shard[0] :: shard[1]]
     run_dir.mkdir(parents=True, exist_ok=True)
     cfg = {"mode": mode, "audio_source": audio_source, "model": nextfire.MODEL_ID, "snap_ends": snap}
     cfg_path = run_dir / "run_config.json"
@@ -157,7 +173,7 @@ def run(
         align_fn = cached_emission_align_fn(Path(emissions_from))
     align_fn = align_fn or nextfire.align_song
     if emitter is None and align_fn is nextfire.align_song:
-        emitter = nextfire.NextFireEmitter(device)
+        emitter = nextfire.NextFireEmitter(device, gpu_lock=run_dir / "gpu.lock" if shard else None)
 
     scores, extra = [], {}
     for n, kid in enumerate(kids, 1):
@@ -227,6 +243,9 @@ def run(
             song_failed=bool(r.song_failed) if r else False,
         )
         rows.append(row)
+    if shard is not None:
+        write_scores(run_dir / f"scores.shard_{shard[0]}.parquet", rows)
+        return agg
     write_scores(run_dir / "scores.parquet", rows)
     (run_dir / "summary.md").write_text(summary_md(run_dir.name, cfg, agg, rows), encoding="utf-8")
     return agg
@@ -281,6 +300,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--emissions-from", type=Path, default=None, help="decode the cached emissions of this run dir (CPU)")
     ap.add_argument("--reflag", action="store_true", help="re-apply the line flag model to cached results (robust)")
     ap.add_argument("--show", type=int, default=0, help="print N lines per song: syllable[ref|hyp start s]")
+    ap.add_argument("--shard", type=parse_shard, default=None, metavar="I/N", help="every N-th kid from the I-th (0-based)")
     a = ap.parse_args(argv)
     for stream in (sys.stdout, sys.stderr):  # a redirected Windows console is cp1252
         if hasattr(stream, "reconfigure"):
@@ -293,7 +313,7 @@ def main(argv: list[str] | None = None) -> int:
     agg = run(
         kids, a.runs_dir / a.run_name, mode=a.mode, audio_source=a.audio_source, device=a.device,
         snap=not a.no_snap, margin_ms=a.margin_ms, chunk_s=a.chunk_s, save_emissions=a.save_emissions,
-        show=a.show, emissions_from=a.emissions_from, reflag=a.reflag,
+        show=a.show, emissions_from=a.emissions_from, reflag=a.reflag, shard=a.shard,
     )
     print(format_table(agg))
     return 0

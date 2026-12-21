@@ -145,3 +145,26 @@ def test_failed_alignment_is_not_cached_and_cuda_failure_stops(tmp_path):
     with pytest.raises(SystemExit, match="CUDA failed"):
         do_run(tmp_path, base, audio, al)
     assert not cache.exists()
+
+
+def test_parse_shard():
+    import argparse
+
+    from kugiri.eval.run import parse_shard
+
+    assert parse_shard("0/3") == (0, 3)
+    for bad in ("3/3", "-1/2", "1", "a/b", "0/0"):
+        with pytest.raises(argparse.ArgumentTypeError):
+            parse_shard(bad)
+
+
+def test_shards_cover_all_kids_and_keep_scores_apart(tmp_path):
+    import pyarrow.parquet as pq
+
+    kids = [f"kid{i}" for i in range(5)]  # no such songs: each becomes a "skipped" row
+    for i in range(2):
+        do_run(tmp_path, tmp_path / "base", tmp_path / "audio", None, kids=kids, shard=(i, 2))
+    d = next(p for p in tmp_path.rglob("run_config.json")).parent
+    got = [pq.read_table(d / f"scores.shard_{i}.parquet").column("kid").to_pylist() for i in range(2)]
+    assert got == [kids[0::2], kids[1::2]]
+    assert not (d / "scores.parquet").exists()
