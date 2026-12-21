@@ -20,7 +20,6 @@ from __future__ import annotations
 import hashlib
 import math
 import multiprocessing as mp
-import os
 import pickle
 import queue
 import threading
@@ -34,6 +33,7 @@ from typing import Iterator, Sequence
 
 import numpy as np
 
+from kugiri.durable import write_durable
 from kugiri.refine.dataset import (
     Batch,
     SongData,
@@ -137,12 +137,11 @@ def cached_split_songs_meta(cache: Path | None, run_dir: Path, splits: list[str]
     songs = load_split_songs_meta(run_dir, splits, splits_file, kmbase, sources, log=log, exclude_kids=exclude_kids,
                                   half_ms=half_ms, gap_hint=gap_hint, limit=limit, **kw)
     if cache is not None:
-        tmp = Path(cache).with_suffix(f".tmp.{os.getpid()}")
-        tmp.parent.mkdir(parents=True, exist_ok=True)
-        with open(tmp, "wb") as f:
+        def write(f) -> None:
             pickle.dump(key, f)
             pickle.dump(songs, f, protocol=pickle.HIGHEST_PROTOCOL)
-        os.replace(tmp, cache)
+
+        write_durable(cache, write)
     return songs
 
 

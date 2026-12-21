@@ -13,6 +13,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
+from kugiri.durable import write_text_durable
 from kugiri.eval.metrics import TimedUnit
 from kugiri.types import Line
 
@@ -93,11 +94,8 @@ class AlignResult:
 
 
 def save_result(res: AlignResult, path: str | Path) -> None:
-    p = Path(path)
-    p.parent.mkdir(parents=True, exist_ok=True)
-    tmp = p.with_suffix(p.suffix + ".tmp")
-    tmp.write_text(json.dumps(res.to_json(), ensure_ascii=False), encoding="utf-8")
-    tmp.replace(p)  # atomic: a half-written file never counts as "done"
+    # durable: a half-written or lost file never counts as "done"
+    write_text_durable(path, json.dumps(res.to_json(), ensure_ascii=False))
 
 
 def load_result(path: str | Path) -> AlignResult:

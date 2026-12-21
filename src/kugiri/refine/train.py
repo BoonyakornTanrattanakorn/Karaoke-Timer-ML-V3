@@ -26,7 +26,6 @@ from __future__ import annotations
 import argparse
 import json
 import math
-import os
 import random
 import sys
 import time
@@ -36,25 +35,20 @@ from pathlib import Path
 import numpy as np
 
 from kugiri.config import DATA_DIR, KMBASE_DIR, MANIFEST_DIR
+from kugiri.durable import write_durable, write_text_durable
 from kugiri.refine.dataset import (
     DEFAULT_HALF_MS, HOP_MS, KIND_NAMES, SongData, all_items, coverage, iter_batches, load_song, n_signal_channels,
 )
 
 
 def _atomic_write_text(text: str, path: Path) -> None:
-    path = Path(path)
-    tmp = path.with_name(f".{path.name}.tmp.{os.getpid()}")
-    tmp.write_text(text, encoding="utf-8")
-    os.replace(tmp, path)
+    write_text_durable(path, text)
 
 
 def _atomic_save_torch(obj, path: Path) -> None:
     import torch
 
-    path = Path(path)
-    tmp = path.with_name(f".{path.name}.tmp.{os.getpid()}")
-    torch.save(obj, tmp)
-    os.replace(tmp, path)
+    write_durable(path, lambda f: torch.save(obj, f))
 
 
 def _song_dims(song: SongData) -> tuple[int, int, int]:
@@ -534,7 +528,7 @@ def merge_and_tune(paths: list[Path], out_dir: Path, run_dir: Path, a, sources, 
     else:
         tuned = tune_inference(model, val, device)
     ck["infer"] = {k: v for k, v in tuned.items() if k != "table"}
-    torch.save(ck, ck_path)
+    _atomic_save_torch(ck, ck_path)
     (out_dir / "infer_config.json").write_text(json.dumps(tuned, indent=1), encoding="utf-8")
     print(f"merged {len(paths)} checkpoints -> {ck_path}; inference settings chosen on val: {ck['infer']}")
     return 0

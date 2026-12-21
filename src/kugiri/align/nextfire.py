@@ -472,11 +472,12 @@ def align_song(
         if emission_out is not None:
             import json
 
+            from kugiri.durable import write_durable, write_text_durable
+
             p = Path(emission_out)
-            p.parent.mkdir(parents=True, exist_ok=True)
-            np.save(p, emission.astype(np.float32))
-            p.with_suffix(".vocab.json").write_text(
-                json.dumps({"vocab": vocab, "blank": blank, "frame_ms": out.frame_ms}), encoding="utf-8")
+            write_durable(p, lambda f: np.save(f, emission.astype(np.float32)))
+            write_text_durable(p.with_suffix(".vocab.json"),
+                               json.dumps({"vocab": vocab, "blank": blank, "frame_ms": out.frame_ms}))
         res_fields = (res.kid, res.audio_source, res.model, res.device)
         out.kid, out.audio_source, out.model, out.device = res_fields
         out.chunk_s, out.peak_vram_mb = res.chunk_s, res.peak_vram_mb

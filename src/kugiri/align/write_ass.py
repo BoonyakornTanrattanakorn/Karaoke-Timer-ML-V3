@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from kugiri.durable import write_text_durable
 from kugiri.align.common import AlignResult, snap_ends
 from kugiri.types import Line
 
@@ -77,4 +78,4 @@ def build_ass(lines: list[Line], res: AlignResult, snap: bool = True) -> str:
 def write_ass(path: str | Path, lines: list[Line], res: AlignResult, snap: bool = True) -> None:
     p = Path(path)
     p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(build_ass(lines, res, snap), encoding="utf-8")
+    write_text_durable(p, build_ass(lines, res, snap))

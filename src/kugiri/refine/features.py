@@ -23,6 +23,7 @@ from pathlib import Path
 import numpy as np
 
 from kugiri.config import AUDIO_DIR, DATA_DIR, MANIFEST_DIR, VOCALS_DIR
+from kugiri.durable import write_durable
 
 SR = 24000
 HOP = 120
@@ -72,11 +73,8 @@ def build_features(audio_path: str | Path, out: str | Path, *, force: bool = Fal
     out = Path(out)
     if out.exists() and not force:
         return out
-    out.parent.mkdir(parents=True, exist_ok=True)
-    f = log_mel(load_audio(audio_path)).astype(np.float16)
-    tmp = out.with_suffix(".tmp.npy")
-    np.save(tmp, f)
-    tmp.replace(out)
+    feats = log_mel(load_audio(audio_path)).astype(np.float16)
+    write_durable(out, lambda f: np.save(f, feats))
     return out
 
 
