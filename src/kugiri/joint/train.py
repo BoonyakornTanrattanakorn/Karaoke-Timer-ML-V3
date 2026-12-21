@@ -12,6 +12,7 @@ import argparse
 import json
 import math
 import queue
+import shutil
 import sys
 import threading
 import time
@@ -223,15 +224,6 @@ def main(argv: list[str] | None = None) -> int:
     pert = D.Perturb(line_p=a.line_p)
     val_kids = read_kids(a.val_kids)[: a.val_songs or None]
     val = load_cached(val_kids, DATA_DIR / "refine" / "pack" / f"{a.val_kids.stem}.pkl", run_dir, a.ssl_dir, log=log)
-    if a.shards:
-        from kugiri.joint.pack import ShardBatches
-
-        batches = ShardBatches(a.shards, a.batch, use_ssl=use_ssl, pert=pert, seed=a.seed, exclude=set(val_kids))
-        n_songs = batches.n_songs
-    else:
-        songs = load_many(read_kids(a.train_kids)[: a.songs or None], run_dir, a.ssl_dir, log=log)
-        batches = Batches(songs, a.batch, use_ssl=use_ssl, pert=pert, seed=a.seed)
-        n_songs = len(songs)
     n_ssl = val[0].ssl.shape[1] if use_ssl else 0
     model = JointModel(len(D.token_table()), n_mel=val[0].mel.shape[1], n_em=val[0].em.shape[1], n_ssl=n_ssl, d=a.d,
                        layers=a.layers, drop=a.drop).to(a.device)
@@ -240,7 +232,6 @@ def main(argv: list[str] | None = None) -> int:
     opt = torch.optim.AdamW([{"params": decay, "weight_decay": a.wd}, {"params": other, "weight_decay": 0.0}], lr=a.lr,
                             betas=(0.9, 0.98), fused=a.device == "cuda")
     ema = {k: v.detach().clone() for k, v in model.state_dict().items()}
-    log(f"{n_songs} training songs, {len(val)} validation songs, {sum(p.numel() for p in model.parameters()) / 1e6:.1f} M weights, ssl {n_ssl}")
     step, hist = 0, []
     last = a.out / "last.pt"
     if a.resume and last.exists():
@@ -248,6 +239,17 @@ def main(argv: list[str] | None = None) -> int:
         model.load_state_dict(ck["model"]); opt.load_state_dict(ck["opt"])
         ema, step, hist = ck["ema"], ck["step"], ck["hist"]
         log(f"resumed at step {step}")
+    # built after resuming: another seed, or a restarted run would read the same songs again
+    if a.shards:
+        from kugiri.joint.pack import ShardBatches
+
+        batches = ShardBatches(a.shards, a.batch, use_ssl=use_ssl, pert=pert, seed=a.seed + step, exclude=set(val_kids))
+        n_songs = batches.n_songs
+    else:
+        songs = load_many(read_kids(a.train_kids)[: a.songs or None], run_dir, a.ssl_dir, log=log)
+        batches = Batches(songs, a.batch, use_ssl=use_ssl, pert=pert, seed=a.seed + step)
+        n_songs = len(songs)
+    log(f"{n_songs} training songs, {len(val)} validation songs, {sum(p.numel() for p in model.parameters()) / 1e6:.1f} M weights, ssl {n_ssl}")
     lr_at = lambda s: a.lr * (min(1.0, s / a.warmup) if s < a.warmup else  # noqa: E731
                               0.02 + 0.98 * 0.5 * (1 + math.cos(math.pi * (s - a.warmup) / max(1, a.steps - a.warmup))))
     model.train()
@@ -282,6 +284,8 @@ def main(argv: list[str] | None = None) -> int:
             log(f"  val step {step}: {fmt(m)}")
             hist.append({"step": step, **{k: float(v) for k, v in m.items()}})
             torch.save({"state": ema, "cfg": model.cfg, "args": {k: str(v) for k, v in vars(a).items()}, "hist": hist}, a.out / "model.pt")
+            if m["mae"] <= min(h["mae"] for h in hist):
+                shutil.copyfile(a.out / "model.pt", a.out / "model_best.pt")
             model.load_state_dict(live)
             torch.save({"model": live, "opt": opt.state_dict(), "ema": ema, "step": step, "hist": hist}, last)
             (a.out / "hist.json").write_text(json.dumps(hist, indent=1), encoding="utf-8")
