@@ -3,10 +3,13 @@
 We are a guest on a volunteer-run server, so:
   * few concurrent downloads (default 2), optional global bandwidth cap (``--max-mbps``)
   * generic descriptive User-Agent, no personal info
-  * HTTP 429/503 honoured (``Retry-After`` + exponential backoff, shared cool-down across workers)
+  * HTTP 429/503 or ``Retry-After`` honoured by ALL workers at once (shared cool-down: every worker
+    pauses before its next request) and the number of concurrent downloads is halved; repeated
+    connection resets/timeouts lower it too. It creeps back up after 5 quiet minutes (``Throttle``)
   * a finished file is never fetched again; partial files resume via HTTP Range into ``.part``
   * MP4s (88% of the catalogue's bytes) fetch only their audio track with multi-range requests,
-    typically 3-15% of the file (see ``mp4audio``); other containers are downloaded whole
+    typically 3-15% of the file (see ``mp4audio``; the first range read also gives the file size,
+    so there is no HEAD); other containers are downloaded whole
   * the final size is checked against ``medias[0].filesize`` from kara.json
 
 State lives in one SQLite file (``MANIFEST_DIR/fetch_state.sqlite``), one row per kid, so a crash
@@ -52,7 +55,8 @@ from kugiri.config import (
     MEDIA_DIR,
 )
 
-from kugiri.data.mp4audio import NotApplicable, RangeError, fetch_audio_only, is_mp4
+from kugiri.data.mp4audio import (NotApplicable, RangeError, SizeMismatch, fetch_audio_only,
+                                  is_mp4)
 from kugiri.keepawake import keep_awake
 
 log = logging.getLogger("kugiri.fetch")
@@ -326,6 +330,17 @@ class Cooldown:
         with self._lock:
             return max(0.0, self._until - self._clock())
 
+    # Hooks used by download_with_retries; ``Throttle`` also lowers the concurrency.
+    def pause(self, seconds: float, reason: str) -> None:
+        log.warning("server asked us to slow down (%s): ALL workers pause %.0fs", reason, seconds)
+        self.set(seconds)
+
+    def note_reset(self, reason: str) -> None:
+        """A connection reset / timeout / 5xx happened."""
+
+    def note_ok(self) -> None:
+        """A file finished fine."""
+
 
 # --------------------------------------------------------------------------------------------
 # HTTP download with Range resume
@@ -337,13 +352,97 @@ class Interrupted(Exception):
 
 
 class RetryableHTTP(Exception):
-    def __init__(self, msg: str, retry_after: float | None = None):
+    def __init__(self, msg: str, retry_after: float | None = None, status: int | None = None):
         super().__init__(msg)
         self.retry_after = retry_after
+        self.status = status  # None for a truncated body
 
 
 class PermanentHTTP(Exception):
     pass
+
+
+class Throttle(Cooldown):
+    """Shared back-off + adaptive concurrency for all workers.
+
+    * ``pause``: a 429/503/Retry-After sets the shared cool-down (every worker waits before its next
+      request) and HALVES the allowed concurrency (once per cool-down, not once per worker).
+    * ``note_reset``: ``reset_threshold`` connection errors within ``reset_window`` seconds pause
+      everyone ``reset_pause`` seconds and lower the concurrency by one.
+    * ``note_ok``: after ``recover_after`` seconds without an incident, concurrency creeps back up by
+      one per quiet period, up to ``max_limit``.
+    ``slot()`` is the gate: at most ``limit`` downloads hold a slot (extraction does not).
+    """
+
+    def __init__(self, max_limit: int, *, min_limit: int = 1, reset_threshold: int = 3,
+                 reset_window: float = 120.0, reset_pause: float = 30.0,
+                 recover_after: float = 300.0, clock=time.monotonic):
+        super().__init__(clock)
+        self.max_limit = max(1, max_limit)
+        self.min_limit = max(1, min(min_limit, self.max_limit))
+        self.limit = self.max_limit
+        self.reset_threshold, self.reset_window = reset_threshold, reset_window
+        self.reset_pause, self.recover_after = reset_pause, recover_after
+        self._cv = threading.Condition()
+        self._active = 0
+        self._resets: list[float] = []
+        self._last_incident = -1e18
+
+    # -- gate ----------------------------------------------------------------------------
+    @contextlib.contextmanager
+    def slot(self, stop: threading.Event | None = None):
+        with self._cv:
+            while self._active >= self.limit:
+                if stop is not None and stop.is_set():
+                    raise Interrupted()
+                self._cv.wait(1.0)
+            self._active += 1
+        try:
+            yield
+        finally:
+            with self._cv:
+                self._active -= 1
+                self._cv.notify_all()
+
+    def _set_limit(self, new: int, why: str) -> None:
+        with self._cv:
+            old, self.limit = self.limit, max(self.min_limit, min(self.max_limit, new))
+            if self.limit != old:
+                log.warning("concurrency %d -> %d (%s)", old, self.limit, why)
+            self._cv.notify_all()
+
+    # -- incidents -----------------------------------------------------------------------
+    def pause(self, seconds: float, reason: str) -> None:
+        fresh = self.remaining() <= 0  # many workers see the same 429: lower only once
+        super().pause(seconds, reason)
+        with self._cv:
+            self._last_incident = self._clock()
+        if fresh:
+            self._set_limit(self.limit // 2, reason)
+
+    def note_reset(self, reason: str) -> None:
+        now = self._clock()
+        with self._cv:
+            self._resets = [t for t in self._resets if now - t < self.reset_window] + [now]
+            storm = len(self._resets) >= self.reset_threshold and self.remaining() <= 0
+            if storm:
+                n, self._resets = len(self._resets), []
+        if storm:
+            why = f"{n} connection errors within {self.reset_window:.0f}s, last: {reason[:80]}"
+            log.warning("repeated connection errors: ALL workers pause %.0fs", self.reset_pause)
+            self.set(self.reset_pause)
+            with self._cv:
+                self._last_incident = now
+            self._set_limit(self.limit - 1, why)
+
+    def note_ok(self) -> None:
+        now = self._clock()
+        with self._cv:
+            due = self.limit < self.max_limit and now - self._last_incident >= self.recover_after
+            if due:
+                self._last_incident = now  # one step per quiet period
+        if due:
+            self._set_limit(self.limit + 1, f"no incident for {self.recover_after:.0f}s")
 
 
 @dataclass
@@ -362,7 +461,7 @@ class DownloadResult:
 
 def raise_for_code(code: int, headers) -> None:
     if code in (429, 503) or code >= 500:
-        raise RetryableHTTP(f"HTTP {code}", parse_retry_after(headers.get("Retry-After")))
+        raise RetryableHTTP(f"HTTP {code}", parse_retry_after(headers.get("Retry-After")), code)
     if code >= 400:
         raise PermanentHTTP(f"HTTP {code}")
 
@@ -512,8 +611,13 @@ def download_with_retries(
             delay = backoff_delay(attempt, ra, backoff_base, backoff_cap)
             log.warning("%s: %s; retry %d/%d in %.0fs", part.name, e, attempt + 1, max_retries,
                         delay)
-            if cooldown and isinstance(e, RetryableHTTP) and ra is not None:
-                cooldown.set(delay)  # server explicitly asked for a pause: all workers honour it
+            if cooldown:
+                status = e.status if isinstance(e, RetryableHTTP) else None
+                if status in (429, 503) or ra is not None:
+                    # the server asked for a pause: ALL workers wait and concurrency drops
+                    cooldown.pause(delay, f"HTTP {status}" + (f", Retry-After {ra:.0f}s" if ra else ""))
+                elif not isinstance(e, (RetryableHTTP, RangeError)) or (status or 0) >= 500:
+                    cooldown.note_reset(f"{type(e).__name__}: {e}")  # reset/timeout/5xx
             sleep(delay)
     raise RetryableHTTP(f"gave up after {max_retries} retries: {last}")
 
@@ -609,7 +713,7 @@ class Fetcher:
         self.cfg = cfg or FetchConfig()
         self.stop = threading.Event()
         self.limiter = RateLimiter(self.cfg.max_mbps)
-        self.cooldown = Cooldown()
+        self.cooldown = Throttle(max(1, self.cfg.workers))
         self._tls = threading.local()
         self._session_factory = session_factory or self._default_session
         self._extract = extract
@@ -625,6 +729,15 @@ class Fetcher:
         if not hasattr(self._tls, "s"):
             self._tls.s = self._session_factory()
         return self._tls.s
+
+    def _pace(self) -> None:
+        """Called before every range request: wait out a shared cool-down (any worker's 429)."""
+        w = self.cooldown.remaining()
+        if w > 0:
+            log.debug("cool-down: request waits %.0fs", w)
+            (self._sleep or self.stop.wait)(w)
+        if self.stop.is_set():
+            raise Interrupted()
 
     # -- paths ---------------------------------------------------------------------------
     def url(self, e: Entry) -> str:
@@ -695,6 +808,10 @@ class Fetcher:
         self.state.update(kid, FAILED, error=msg[:500], **fields)
 
     def _download(self, e: Entry, media: Path) -> bool:
+        with self.cooldown.slot(self.stop):
+            return self._download_slot(e, media)
+
+    def _download_slot(self, e: Entry, media: Path) -> bool:
         st, kid = self.state, e.kid
         part = media.with_name(media.name + ".part")
         st.update(kid, DOWNLOADING, error=None)
@@ -729,25 +846,29 @@ class Fetcher:
                        bytes=res.size, download_s=dt)
             return False
         st.update(kid, DOWNLOADED, bytes=res.size, download_s=dt, downloaded_at=now_iso())
+        self.cooldown.note_ok()
         return True
 
     def _download_audio(self, e: Entry, out: Path) -> bool | None:
         """Audio track only. True = done, False = failed (recorded), None = use the full file."""
+        with self.cooldown.slot(self.stop):
+            return self._download_audio_slot(e, out)
+
+    def _download_audio_slot(self, e: Entry, out: Path) -> bool | None:
         st, kid = self.state, e.kid
         url = self.url(e)
         st.update(kid, DOWNLOADING, error=None)
         st.bump_attempts(kid)
         t0 = time.monotonic()
+        expect = None if self.cfg.accept_mismatch else e.filesize
         try:
             def attempt():
-                head = head_info(self.session(), url)
-                if head.length is None or not head.accept_ranges:
-                    raise NotApplicable("no length / no Range support")
-                if head.length != e.filesize and not self.cfg.accept_mismatch:
-                    raise PermanentHTTP(f"size_mismatch: expected {e.filesize} got {head.length}")
+                # no HEAD: the first range read returns the real size (Content-Range) and a server
+                # that ignores Range answers 200, which fetch_audio_only turns into NotApplicable
                 return fetch_audio_only(
-                    self.session(), url, head.length, out, timeout=TIMEOUT, stop=self.stop,
+                    self.session(), url, expect, out, timeout=TIMEOUT, stop=self.stop,
                     on_bytes=self._on_bytes, limiter=self.limiter, check_status=raise_for_code,
+                    pace=self._pace,
                 )
 
             res = download_with_retries(
@@ -761,18 +882,21 @@ class Fetcher:
             log.info("%s: audio-only not possible (%s); fetching the whole file", kid, ex)
             st.update(kid, PENDING, mode="full")
             return None
+        except SizeMismatch as ex:
+            self._fail(kid, str(ex))
+            return False
         except PermanentHTTP as ex:
-            msg = str(ex)
-            self._fail(kid, msg if msg.startswith("size_mismatch") else f"http: {msg}")
+            self._fail(kid, f"http: {ex}")
             return False
         except (*RETRYABLE_EXC,) as ex:
             self._fail(kid, f"network: {ex}")
             return False
         dt = time.monotonic() - t0
-        log.info("%s: audio-only %.1f of %.1f MB (%d requests) in %.1fs", kid, res.fetched / 1e6,
-                 res.total / 1e6, res.requests, dt)
+        log.info("%s: audio-only %.1f of %.1f MB (%d requests, %.1f MB on the wire) in %.1fs", kid,
+                 res.fetched / 1e6, res.total / 1e6, res.requests, res.wire_bytes / 1e6, dt)
         st.update(kid, DOWNLOADED, mode="audio", bytes=res.fetched, range_supported=1,
                   download_s=dt, downloaded_at=now_iso())
+        self.cooldown.note_ok()
         return True
 
     def _extract_audio(self, e: Entry, media: Path, audio: Path) -> str:

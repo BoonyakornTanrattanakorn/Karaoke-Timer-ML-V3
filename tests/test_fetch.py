@@ -437,6 +437,131 @@ def test_run_multiple_workers(tmp_path):
     assert fe.run(es) == {"skipped": 6}
 
 
+# ---------------------------------------------------------------- global back-off / Throttle
+class Clock:
+    def __init__(self):
+        self.t = 1000.0
+
+    def __call__(self):
+        return self.t
+
+
+def test_throttle_429_pauses_everyone_and_halves_concurrency_once():
+    clk = Clock()
+    th = F.Throttle(8, clock=clk)
+    th.pause(30, "HTTP 429")
+    assert th.remaining() == 30 and th.limit == 4
+    th.pause(30, "HTTP 429")  # three more workers see the same 429: no further halving
+    th.pause(40, "HTTP 503")
+    assert th.limit == 4 and th.remaining() == 40
+    clk.t += 41
+    th.pause(30, "HTTP 429")  # a new incident after the cool-down halves again
+    assert th.limit == 2
+    for _ in range(5):
+        clk.t += 31
+        th.pause(30, "HTTP 429")
+    assert th.limit == 1  # never below 1
+
+
+def test_throttle_connection_resets_lower_concurrency_by_one():
+    clk = Clock()
+    th = F.Throttle(6, clock=clk, reset_threshold=3, reset_window=60, reset_pause=20)
+    th.note_reset("a")
+    clk.t += 70  # too far apart: window expires
+    th.note_reset("b")
+    th.note_reset("c")
+    assert th.limit == 6 and th.remaining() == 0
+    th.note_reset("d")  # 3 within 60 s
+    assert th.limit == 5 and th.remaining() == 20
+
+
+def test_throttle_recovers_slowly_after_quiet_period():
+    clk = Clock()
+    th = F.Throttle(4, clock=clk, recover_after=300)
+    th.pause(10, "HTTP 429")
+    assert th.limit == 2
+    th.note_ok()
+    assert th.limit == 2  # too soon
+    clk.t += 301
+    th.note_ok()
+    assert th.limit == 3
+    th.note_ok()  # one step per quiet period
+    assert th.limit == 3
+    clk.t += 301
+    th.note_ok()
+    th.note_ok()
+    assert th.limit == 4
+
+
+def test_throttle_slot_blocks_above_limit_and_interrupts():
+    th = F.Throttle(2)
+    th.pause(0.0, "HTTP 429")  # limit 1
+    assert th.limit == 1
+    stop = threading.Event()
+    got = []
+    with th.slot(stop):
+        t = threading.Thread(target=lambda: got.append(_try_slot(th, stop)))
+        t.start()
+        t.join(0.3)
+        assert t.is_alive() and not got  # second worker waits for a free slot
+        stop.set()
+        t.join(5)
+    assert got == ["interrupted"]
+    with th.slot():  # slot is free again after the first holder left
+        pass
+
+
+def _try_slot(th, stop):
+    try:
+        with th.slot(stop):
+            return "got"
+    except F.Interrupted:
+        return "interrupted"
+
+
+def test_429_without_retry_after_still_pauses_all_workers(tmp_path):
+    srv = FakeServer(script=[FakeResp(429)])  # no Retry-After header
+    th = F.Throttle(4)
+    sleeps: list[float] = []
+    F.download_with_retries(srv, URL, tmp_path / "x.part", cooldown=th, sleep=sleeps.append,
+                            backoff_base=2)
+    assert (tmp_path / "x.part").read_bytes() == PAYLOAD
+    assert th.limit == 2 and th.remaining() > 0
+
+
+def test_connection_resets_count_towards_a_shared_pause(tmp_path):
+    import requests
+
+    class Flaky(FakeServer):
+        def get(self, url, headers=None, **kw):
+            if self.script:
+                self.script.pop(0)
+                raise requests.ConnectionError("reset by peer")
+            return super().get(url, headers, **kw)
+
+    th = F.Throttle(5, reset_threshold=3, reset_pause=15)
+    srv = Flaky(script=[None, None, None])
+    F.download_with_retries(srv, URL, tmp_path / "x.part", cooldown=th, sleep=lambda s: None,
+                            backoff_base=1)
+    assert th.limit == 4 and th.remaining() > 0  # 3 resets -> one step down + shared pause
+    assert (tmp_path / "x.part").read_bytes() == PAYLOAD
+
+
+def test_fetcher_workers_share_pause_and_concurrency(tmp_path):
+    sleeps: list[float] = []
+    fe, st = _fetcher(tmp_path, FakeServer(script=[FakeResp(429)]), workers=4)
+    fe._sleep = sleeps.append
+    assert fe.cooldown.limit == 4
+    e1, e2 = _entry("k1"), _entry("k2")
+    st.ensure([e1, e2])
+    assert fe.process(e1) == "extracted"
+    assert fe.cooldown.limit == 2
+    n = len(sleeps)
+    fe._pace()  # another worker about to issue a range request waits out the same pause
+    assert len(sleeps) == n + 1 and sleeps[-1] > 0
+    assert fe.process(e2) == "extracted"
+
+
 # ------------------------------------------------------------------------ list / selection
 def test_select_sample_is_reproducible():
     rels = [f"karaokes/{i:04d}.kara.json" for i in range(500)]

@@ -39,13 +39,17 @@ class RangeServer:
         self.data, self.max_header, self.multipart = data, max_header, multipart
         self.requests = 0
         self.bytes_sent = 0
+        self.heads = 0
+        self.log: list[str] = []  # Range header of every GET, in order
 
     def head(self, url, headers=None, **kw):
+        self.heads += 1
         return Resp(200, {"Content-Length": str(len(self.data)), "Accept-Ranges": "bytes"})
 
     def get(self, url, headers=None, stream=True, **kw):
         self.requests += 1
         spec = (headers or {}).get("Range")
+        self.log.append(spec or "")
         if not spec:
             self.bytes_sent += len(self.data)
             return Resp(200, {"Content-Length": str(len(self.data))}, self.data)
@@ -125,6 +129,12 @@ def test_batches_respect_header_limit():
     assert [s for b in batches for s in b] == segs
 
 
+def test_default_gap_reads_through_small_gaps():
+    assert M.MERGE_GAP == 2048
+    assert M.merge_ranges([(0, 10), (10 + 2048, 10)]) == [(0, 2068)]
+    assert M.merge_ranges([(0, 10), (10 + 2049, 10)]) == [(0, 10), (2059, 10)]
+
+
 def test_parse_multipart():
     srv = RangeServer(bytes(range(256)) * 10)
     r = srv.get("u", headers={"Range": "bytes=0-3,100-101,2559-2559"})
@@ -147,6 +157,91 @@ def test_audio_only_is_bit_exact(mp4s, tmp_path, kind):
     assert res.out_size == out.stat().st_size
     assert srv.bytes_sent < len(data) * 0.5  # video is 2 Mbit/s, audio 96 kbit/s
     assert res.requests == srv.requests and res.requests > 3
+
+
+def _n_batches(data: bytes, first_read: int, max_header: int = M.MAX_RANGE_HEADER) -> int:
+    """Batches the new code will need for ``data`` (planned from the real moov)."""
+    ftyp, moov = M.fetch_head(RangeServer(data), "u", len(data), timeout=1, first=data[:first_read])
+    return len(M.batch_ranges(M.build_plan(len(data), ftyp, moov).segments, max_header=max_header))
+
+
+@needs_ffmpeg
+def test_one_first_read_replaces_head_and_header_walk(mp4s, tmp_path):
+    src = mp4s["front"]
+    data = src.read_bytes()
+    srv = RangeServer(data)
+    out = tmp_path / "a.mp4"
+    res = M.fetch_audio_only(srv, "u", len(data), out)
+    assert srv.heads == 0 and srv.log[0] == f"bytes=0-{M.FIRST_READ - 1}"
+    assert res.requests == srv.requests == 1 + _n_batches(data, M.FIRST_READ)
+    assert _pcm(out) == _pcm(src)
+    assert res.total == len(data) and res.wire_bytes >= res.fetched
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize("first_read", [16, 40, 1500])
+def test_moov_longer_than_first_read_costs_one_tail_request(mp4s, tmp_path, first_read):
+    src = mp4s["front"]
+    data = src.read_bytes()
+    srv = RangeServer(data)
+    out = tmp_path / "a.mp4"
+    res = M.fetch_audio_only(srv, "u", len(data), out, first_read=first_read)
+    assert _pcm(out) == _pcm(src)
+    # first read + (moov header and/or moov tail, clamped to what is missing) + batches
+    assert res.requests <= 1 + 3 + _n_batches(data, first_read)
+    tails = [r for r in srv.log[1:] if "," not in r]  # single-range requests after the first
+    assert 1 <= len(tails) <= 3
+
+
+@needs_ffmpeg
+def test_moov_at_end_still_works(mp4s, tmp_path):
+    src = mp4s["end"]
+    data = src.read_bytes()
+    srv = RangeServer(data)
+    out = tmp_path / "a.mp4"
+    M.fetch_audio_only(srv, "u", len(data), out, first_read=4096)
+    assert _pcm(out) == _pcm(src) and _streams(out) == ["audio"]
+
+
+@needs_ffmpeg
+def test_size_mismatch_is_detected_by_the_first_read(mp4s, tmp_path):
+    data = mp4s["front"].read_bytes()
+    srv = RangeServer(data)
+    with pytest.raises(M.SizeMismatch) as ei:
+        M.fetch_audio_only(srv, "u", len(data) + 5, tmp_path / "a.mp4")
+    assert (ei.value.expected, ei.value.actual) == (len(data) + 5, len(data))
+    assert srv.requests == 1 and not (tmp_path / "a.mp4").exists()
+    # total=None accepts whatever the server says
+    M.fetch_audio_only(RangeServer(data), "u", None, tmp_path / "b.mp4")
+    assert (tmp_path / "b.mp4").exists()
+
+
+@needs_ffmpeg
+def test_pace_is_called_before_every_request(mp4s, tmp_path):
+    data = mp4s["front"].read_bytes()
+    srv = RangeServer(data)
+    calls = []
+    res = M.fetch_audio_only(srv, "u", len(data), tmp_path / "a.mp4",
+                             pace=lambda: calls.append(srv.requests))
+    assert calls == list(range(res.requests))  # called just before request #i was issued
+
+
+def test_first_read_rejects_bad_answers():
+    class Bad(RangeServer):
+        def get(self, url, headers=None, stream=True, **kw):
+            return self.resp
+
+    for resp, exc in [
+        (Resp(206, {}, b"x" * 10), M.RangeError),  # no Content-Range
+        (Resp(206, {"Content-Range": "bytes 0-9/*"}, b"x" * 10), M.NotApplicable),  # unknown size
+        (Resp(206, {"Content-Range": "bytes 5-14/100"}, b"x" * 10), M.RangeError),  # wrong start
+        (Resp(206, {"Content-Range": "bytes 0-9/100"}, b"x" * 4), M.RangeError),  # short body
+        (Resp(200, {}, b"x" * 100), M.NotApplicable),  # Range ignored
+    ]:
+        srv = Bad(b"")
+        srv.resp = resp
+        with pytest.raises(exc):
+            M.fetch_first(srv, "u", 10, timeout=1)
 
 
 @needs_ffmpeg
@@ -234,7 +329,9 @@ def test_fetcher_size_mismatch_fails_before_download(mp4s, tmp_path):
     e = F.Entry("k1", "k1.mp4", len(data) + 1, 4.0)
     st.ensure([e])
     assert fe.process(e) == "failed"
-    assert st.get("k1")["error"].startswith("size_mismatch") and srv.requests == 0
+    # no HEAD any more: the first range read reports the size, so the mismatch costs 1 request
+    assert st.get("k1")["error"].startswith("size_mismatch") and srv.requests == 1
+    assert srv.heads == 0
 
 
 def test_old_state_file_is_migrated(tmp_path):

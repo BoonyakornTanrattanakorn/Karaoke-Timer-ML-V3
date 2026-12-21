@@ -4,7 +4,9 @@ kara.moe serves MP4s with the ``moov`` index at the front and supports multi-ran
 (``multipart/byteranges``). Audio is typically 3-13% of an MP4's bytes, interleaved with video
 frame by frame (thousands of small chunks), so we:
 
-  1. walk the top-level boxes with tiny range reads and fetch ``ftyp`` + ``moov``;
+  1. read the first ``FIRST_READ`` bytes with ONE range request (the answer's ``Content-Range``
+     gives the file size, so no HEAD is needed). ``ftyp`` and ``moov`` normally sit in there; a
+     moov that is longer, or sits behind other boxes, costs one more request for the missing part;
   2. read every sound track's chunk table (``stsc``/``stsz``/``stco``/``co64``);
   3. merge chunks separated by small gaps and fetch them in batches of multi-range requests
      (the server rejects Range headers longer than about 8 KB);
@@ -30,7 +32,12 @@ from typing import Callable
 
 MAX_RANGE_HEADER = 7000  # chars; kara.moe answers 400 above roughly 8 KB
 MAX_RANGES_PER_REQUEST = 400
-MERGE_GAP = 256  # bytes; a multipart part header costs about 100 bytes, so merging small gaps is cheaper
+# Measured on kara.moe (2026-12-21): each range costs the server ~2 ms (seek) and each MB ~0.5 s on
+# our link, so gaps up to ~2 KB are cheaper to read through than to skip. Alternating runs on real
+# files, same audio region: gap 256 -> 2048 took 0-50% less time, 8192 was slower again.
+MERGE_GAP = 2048
+# ftyp+moov of 14 real kara.moe MP4s: 14-257 KB, median ~95 KB, 12 of 14 under 192 KiB.
+FIRST_READ = 192 * 1024
 WALK_LIMIT = 64  # top-level boxes we are willing to walk before giving up
 MAX_MOOV = 64 * 1024 * 1024
 MP4_EXTS = (".mp4", ".m4v", ".mov")
@@ -42,6 +49,14 @@ class NotApplicable(Exception):
 
 class RangeError(Exception):
     """The server's range response did not match what we asked for (treat as retryable)."""
+
+
+class SizeMismatch(Exception):
+    """The server reports a file size different from the expected one (permanent for this file)."""
+
+    def __init__(self, expected: int, actual: int):
+        super().__init__(f"size_mismatch: expected {expected} got {actual}")
+        self.expected, self.actual = expected, actual
 
 
 # --------------------------------------------------------------------------------------------
@@ -306,7 +321,10 @@ _CR = re.compile(r"bytes\s+(\d+)-(\d+)/(\d+|\*)", re.I)
 _BOUNDARY = re.compile(r'boundary="?([^";,]+)"?', re.I)
 
 
-def _get_range(session, url: str, spec: str, timeout, stop, on_bytes, limiter) -> tuple[int, dict, bytes]:
+def _get_range(session, url: str, spec: str, timeout, stop, on_bytes, limiter,
+               pace=None) -> tuple[int, dict, bytes]:
+    if pace is not None:
+        pace()  # shared back-off: every request of every worker waits out a server-requested pause
     resp = session.get(url, headers={"Range": spec, "Accept-Encoding": "identity"}, stream=True,
                        timeout=timeout)
     with contextlib.closing(resp):
@@ -356,10 +374,11 @@ def parse_multipart(body: bytes, content_type: str) -> list[tuple[int, bytes]]:
 
 
 def fetch_ranges(session, url: str, batch: list[tuple[int, int]], *, timeout, stop=None,
-                 on_bytes=None, limiter=None, check_status: Callable | None = None) -> dict[int, bytes]:
+                 on_bytes=None, limiter=None, check_status: Callable | None = None,
+                 pace=None) -> dict[int, bytes]:
     """One request for ``batch``; returns {offset: data} and checks every range came back whole."""
     resp_code, headers, body = _get_range(session, url, range_header(batch), timeout, stop,
-                                          on_bytes, limiter)
+                                          on_bytes, limiter, pace)
     if check_status:
         check_status(resp_code, headers)
     if resp_code != 206:
@@ -388,13 +407,50 @@ def fetch_ranges(session, url: str, batch: list[tuple[int, int]], *, timeout, st
     return out
 
 
+def fetch_first(session, url: str, n: int = FIRST_READ, *, timeout, stop=None, on_bytes=None,
+                limiter=None, check_status: Callable | None = None, pace=None) -> tuple[int, bytes]:
+    """One range request for bytes ``0..n-1``. Returns (total file size, bytes).
+
+    The size comes from ``Content-Range``; a 200 (server ignored Range) is never streamed.
+    """
+    code, headers, body = _get_range(session, url, f"bytes=0-{n - 1}", timeout, stop, on_bytes,
+                                     limiter, pace)
+    if check_status:
+        check_status(code, headers)
+    if code != 206:
+        raise NotApplicable(f"server answered {code} to a range request")
+    cr = _CR.search(headers.get("Content-Range") or "")
+    if not cr:
+        raise RangeError("206 without Content-Range")
+    a, b, t = cr.groups()
+    if int(a) != 0 or len(body) != int(b) - int(a) + 1:
+        raise RangeError(f"first read: Content-Range {cr.group(0)!r} but {len(body)} bytes")
+    if t == "*":
+        raise NotApplicable("server does not report the file size")
+    return int(t), body
+
+
 def fetch_head(session, url: str, total: int, *, timeout, check_status=None, stop=None,
-               on_bytes=None, limiter=None) -> tuple[bytes | None, bytes]:
-    """Walk top-level boxes with tiny reads; return (ftyp bytes or None, moov bytes)."""
+               on_bytes=None, limiter=None, first: bytes = b"", pace=None) -> tuple[bytes | None, bytes]:
+    """Walk top-level boxes; return (ftyp bytes or None, moov bytes).
+
+    ``first`` holds the already-fetched start of the file: boxes inside it cost no request, a moov
+    that starts inside it costs one request for the missing tail only. Anything beyond it is read
+    with tiny range requests as before (moov behind a big mdat, boxes after a long ``free``).
+    """
+    kw = dict(timeout=timeout, check_status=check_status, stop=stop, on_bytes=on_bytes,
+              limiter=limiter, pace=pace)
+    have = len(first)
+
+    def remote(a: int, n: int) -> bytes:
+        return fetch_ranges(session, url, [(a, n)], **kw)[a]
 
     def read(a: int, n: int) -> bytes:
-        return fetch_ranges(session, url, [(a, n)], timeout=timeout, check_status=check_status,
-                            stop=stop, on_bytes=on_bytes, limiter=limiter)[a]
+        if a + n <= have:
+            return first[a:a + n]
+        if a < have:
+            return first[a:] + remote(have, a + n - have)
+        return remote(a, n)
 
     pos, ftyp, moov_at = 0, None, None
     for _ in range(WALK_LIMIT):
@@ -422,6 +478,8 @@ def fetch_head(session, url: str, total: int, *, timeout, check_status=None, sto
         raise NotApplicable("no moov box found")
     if moov_at[1] > MAX_MOOV:
         raise NotApplicable("moov too large")
+    if moov_at[0] + moov_at[1] > total:
+        raise NotApplicable("moov box runs past the end of the file")
     return ftyp, read(*moov_at)
 
 
@@ -444,16 +502,17 @@ class _Counting:
 @dataclass
 class AudioResult:
     total: int  # size of the remote file
-    fetched: int  # payload bytes downloaded (excluding HTTP/multipart overhead)
+    fetched: int  # payload bytes needed (moov + audio chunks, excluding gaps and HTTP overhead)
     out_size: int
     requests: int
     tracks: int
+    wire_bytes: int = 0  # response body bytes actually received (speculative read + gap bytes too)
 
 
 def fetch_audio_only(
     session,
     url: str,
-    total: int,
+    total: int | None,
     out: Path,
     *,
     timeout=(15, 60),
@@ -462,17 +521,32 @@ def fetch_audio_only(
     limiter=None,
     check_status: Callable | None = None,
     max_header: int = MAX_RANGE_HEADER,
+    pace: Callable[[], None] | None = None,
+    first_read: int = FIRST_READ,
 ) -> AudioResult:
     """Download the sound tracks of the MP4 at ``url`` into a new audio-only MP4 at ``out``.
 
-    Written to ``out`` + ``.part`` and renamed at the end. Raises NotApplicable (fall back to a
-    full download), RangeError (retryable), or whatever ``check_status`` / the session raise.
+    ``total`` is the size we expect (None: accept whatever the server reports); the real size is
+    taken from the first response's ``Content-Range`` and a difference raises ``SizeMismatch``.
+    ``pace`` is called before every request (shared back-off). Written to ``out`` + ``.part`` and
+    renamed at the end. Raises NotApplicable (fall back to a full download), RangeError
+    (retryable), or whatever ``check_status`` / the session raise.
     """
     session = _Counting(session)
-    kw = dict(timeout=timeout, stop=stop, on_bytes=on_bytes, limiter=limiter,
-              check_status=check_status)
-    ftyp, moov = fetch_head(session, url, total, **kw)
-    plan = build_plan(total, ftyp, moov)
+    wire = [0]
+
+    def count(n: int) -> None:
+        wire[0] += n
+        if on_bytes:
+            on_bytes(n)
+
+    kw = dict(timeout=timeout, stop=stop, on_bytes=count, limiter=limiter,
+              check_status=check_status, pace=pace)
+    real_total, first = fetch_first(session, url, first_read, **kw)
+    if total is not None and real_total != total:
+        raise SizeMismatch(total, real_total)
+    ftyp, moov = fetch_head(session, url, real_total, first=first, **kw)
+    plan = build_plan(real_total, ftyp, moov)
     batches = batch_ranges(plan.segments, max_header=max_header)
     new_at = dict(zip((o for o, _ in plan.segments), plan.seg_new))
 
@@ -493,8 +567,8 @@ def fetch_audio_only(
     except BaseException:
         part.unlink(missing_ok=True)
         raise
-    return AudioResult(total, plan.audio_bytes + len(moov) + len(ftyp or b""), plan.out_size,
-                       session.n, plan.tracks)
+    return AudioResult(real_total, plan.audio_bytes + len(moov) + len(ftyp or b""), plan.out_size,
+                       session.n, plan.tracks, wire[0])
 
 
 def is_mp4(filename: str) -> bool:
