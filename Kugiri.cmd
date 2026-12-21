@@ -27,6 +27,8 @@ echo   This happens once, for your Windows account only (no administrator rights
 echo.
 set "UV_INSTALL_DIR=%UVDIR%"
 set "UV_NO_MODIFY_PATH=1"
+rem A PowerShell 7 terminal passes on a module path that breaks Windows PowerShell; empty = its own default.
+set "PSModulePath="
 call powershell -NoProfile -ExecutionPolicy Bypass -Command "[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; irm https://astral.sh/uv/install.ps1 | iex"
 if errorlevel 1 goto fail_uv
 if exist "%UVDIR%\uv.exe" set "UV=%UVDIR%\uv.exe"
