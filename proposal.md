@@ -188,6 +188,21 @@ condition and the KM kana/kanji karas.
 12. Separated vocals helped neither stage in the pilot (5 songs for Stage A, val only for Stage B),
     so the full catalogue is not separated for now.
 
+**2026-12-21**
+13. **Stage A v2 (`--mode robust`)** is the default input for Stage B. Test onsets more than 200 ms off:
+    372 -> 285 of 8,022; hit@50/100/200 73.9 / 89.9 / 96.4%; MAE unchanged (104 ms) because one song got
+    worse (795 -> 1164 ms). Part of the gain comes from KM listing duet lines twice. Overlapping lines with
+    different text are only flagged, not fixed.
+14. **No gap hint.** Hiding the KM gap syllables from Stage B costs nothing measurable on test (onset MAE
+    -0.4 ms, 95% CI -1.1 to +0.4), so the plain-lyrics setting is the default. That comparison is a 3-seed
+    ensemble without the hint against one seed with it.
+15. **Line ends: no separate head.** It did not beat the joint model on val. Two human timers differ by about
+    200 ms MAE at line ends and Stage A by 204 ms (val), so these labels leave little to gain; a line-end P95 of
+    150 ms cannot be shown against them.
+16. **Stage B v2** (3 seeds, no hint, trained on Stage A v2), test: hit@50/100/200 82.9 / 92.5 / 96.9%, onset
+    MAE 94.5 ms, line-end MAE 199 ms. Against Stage B v0 the only onset gain clear of noise at 50/100 ms is
+    hit@100 (+1.2 pp, CI +0.1 to +2.7). The remaining large errors are misplaced lines, a Stage A problem.
+
 ## 7. Compute budget
 
 | GPU (Colab, approx. 2026) | CU/h | hours / 200 CU |

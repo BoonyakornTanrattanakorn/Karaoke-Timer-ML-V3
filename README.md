@@ -39,18 +39,22 @@ uv run python -m kugiri.data.separate --status
 #    --save-instrumental also writes data/instrumental/<kid>.flac (off by default, ~17 MB per song)
 #    --autocast fp16 on CUDA (faster / less VRAM, unvalidated)
 
-# Stage A baseline run (writes hypotheses + emissions to data/runs/<name>/; ~1 h for 200 songs)
-uv run python -m kugiri.eval.run --run-name pilot_global_mix --audio-source mix --mode global --save-emissions
+# Time a song: audio + romaji lyrics (one line per lyric line) -> Aegisub .ass
+# Lines that are probably wrong get "CHECK p=0.xx" in the Actor column.
+uv run python -m kugiri.output.time_song --audio song.flac --lyrics lyrics.txt --out song.ass
 
-# Stage B pilot: 5 ms boundary refiner on top of that run (see src/kugiri/refine/)
-# (quiet fans: prefix with `uv run python scripts/cool.py --duty 0.6 --`)
-uv run python -m kugiri.refine.train --run-name pilot_global_mix --out data/refine/pilot_v0
-uv run python -m kugiri.refine.infer --run-name pilot_global_mix --out-run pilot_refined_mix \
-    --model data/refine/pilot_v0/model.pt --split test,val,train
-uv run python -m kugiri.refine.infer --run-name pilot_global_mix --out-run pilot_bias_mix \
-    --method bias --bias data/refine/pilot_v0/bias.json --split test,val,train
-uv run python -m kugiri.refine.report --runs pilot_global_mix pilot_bias_mix pilot_refined_mix \
-    --labels "Stage A" "Stage A + bias" "Stage B" --splits test,val,train --out data/runs/pilot_refined_mix/summary.md
+# Stage A run (writes hypotheses + emissions to data/runs/<name>/); --mode global is the plain baseline
+uv run python -m kugiri.eval.run --run-name pilot_global_v2 --audio-source mix --mode robust --save-emissions
+
+# Stage B: 5 ms boundary refiner on top of that run, 3 seeds merged into one model (see src/kugiri/refine/)
+# (repeat the first command with --seed 1 and 2, --out .../seed_1 and seed_2)
+uv run python -m kugiri.refine.train --run-name pilot_global_v2 --half-ms 480 --epochs 25 --amp --seed 0 --out data/refine/pilot_v2/seed_0
+uv run python -m kugiri.refine.train --run-name pilot_global_v2 --half-ms 480 --out data/refine/pilot_v2 --merge \
+    data/refine/pilot_v2/seed_0/model.pt data/refine/pilot_v2/seed_1/model.pt data/refine/pilot_v2/seed_2/model.pt
+uv run python -m kugiri.refine.infer --run-name pilot_global_v2 --out-run pilot_refined_v2 \
+    --model data/refine/pilot_v2/model.pt --split test,val
+uv run python -m kugiri.refine.report --runs pilot_global_v2 pilot_refined_v2 --labels "Stage A" "Stage B" \
+    --splits test,val --compare-to 0 --extra-stats
 
 # Surveys
 uv run python scripts/ass_survey.py
@@ -70,6 +74,8 @@ uv run python scripts/mora_survey.py
 | `src/kugiri/data/mp4audio.py` | Fetch only an MP4's audio track via HTTP Range |
 | `src/kugiri/eval/metrics.py` | Boundary metrics (T1/T2/T3 from proposal §1a) |
 | `src/kugiri/refine/` | Stage B: 5 ms log-mel features, window dataset, CNN refiner, train / infer / report CLIs |
+| `src/kugiri/align/` | Stage A: NextFire CTC alignment, robust mode, review flags |
+| `src/kugiri/output/` | Stage C: syllabifier, `.ass` writer, `time_song` command |
 
 ## Licence
 
