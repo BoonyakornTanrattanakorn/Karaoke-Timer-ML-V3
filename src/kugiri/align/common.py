@@ -30,6 +30,18 @@ class SylHyp:
 
 
 @dataclass
+class LineInfo:
+    """Per-line review information (robust aligner only; absent for plain NextFire runs)."""
+
+    line_id: int
+    conf: float = 0.0  # mean CTC token probability over the line's tokens
+    score: float = float("nan")  # calibrated P(line has an onset > 200 ms off); nan = not scored
+    flagged: bool = False  # score >= threshold: needs human review
+    tied: bool = False  # simultaneous copy of the line before it: times copied from that line
+    feats: list[float] = field(default_factory=list)  # inputs of the score, see kugiri.align.flags.FEATURES
+
+
+@dataclass
 class AlignResult:
     kid: str = ""
     mode: str = ""
@@ -48,23 +60,35 @@ class AlignResult:
     error: str = ""
     n_fallback_lines: int = 0
     uses_reference_times: bool = False
+    song_conf: float = float("nan")  # median syllable confidence (nan: not computed)
+    song_failed: bool = False  # robust aligner's "total failure" flag: the whole song needs redoing
     hyps: list[SylHyp] = field(default_factory=list)
+    line_info: list[LineInfo] = field(default_factory=list)
 
     def to_json(self) -> dict[str, Any]:
         d = asdict(self)
+        infos = {li["line_id"]: li for li in d.pop("line_info")}
         by_line: dict[int, list[dict]] = {}
         for h in d.pop("hyps"):
             by_line.setdefault(h["line_id"], []).append(h)
-        d["lines"] = [{"line_id": k, "syllables": v} for k, v in by_line.items()]
+        d["lines"] = []
+        for k, v in by_line.items():
+            ln: dict[str, Any] = {"line_id": k, "syllables": v}
+            if k in infos:
+                ln["info"] = infos[k]
+            d["lines"].append(ln)
         return d
 
     @classmethod
     def from_json(cls, d: dict[str, Any]) -> "AlignResult":
         d = dict(d)
         lines = d.pop("lines", [])
-        res = cls(**{k: v for k, v in d.items() if k in cls.__dataclass_fields__ and k != "hyps"})
+        skip = ("hyps", "line_info")
+        res = cls(**{k: v for k, v in d.items() if k in cls.__dataclass_fields__ and k not in skip})
         for ln in lines:
             res.hyps.extend(SylHyp(**s) for s in ln["syllables"])
+            if "info" in ln:
+                res.line_info.append(LineInfo(**ln["info"]))
         return res
 
 

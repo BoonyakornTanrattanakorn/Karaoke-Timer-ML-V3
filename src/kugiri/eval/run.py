@@ -14,6 +14,9 @@ Layout of ``data/runs/<run_name>/``:
     summary.md           run settings + ``format_table`` of the aggregate
 
 ``--mode oracle-lines`` reads reference line times: diagnostic only (see kugiri.align.nextfire).
+``--mode robust`` is Stage A v2 (kugiri.align.robust); ``--emissions-from <run dir>`` re-decodes the cached
+emissions of an earlier run on CPU instead of running the model, ``--reflag`` re-applies the line flag model to
+cached hypotheses of a robust run (no re-alignment).
 Hypothesis ends are snapped to the next syllable start (yohane's ``make_ass`` convention) unless
 ``--no-snap``; the gap-only / line-end metrics are the meaningful offset numbers.
 """
@@ -27,6 +30,9 @@ import time
 from pathlib import Path
 from typing import Any
 
+import numpy as np
+
+from kugiri.align import flags as flags_mod
 from kugiri.align.common import AlignResult, load_result, save_result, to_units
 from kugiri.align.write_ass import write_ass
 from kugiri.config import AUDIO_DIR, DATA_DIR, KMBASE_DIR, MANIFEST_DIR, VOCALS_DIR
@@ -82,6 +88,36 @@ def _show(lines: list[Line], res: AlignResult, n: int) -> None:
         print(f"   L{ln.line_id}: " + " ".join(row), flush=True)
 
 
+def cached_emission_align_fn(src_run: Path):
+    """``align_fn`` that decodes the ``<kid>.emission.npy`` of an earlier run (CPU, no audio, no model)."""
+
+    def fn(audio_path, lines, emitter, *, mode, margin_ms, chunk_s, kid, audio_source, emission_out=None):
+        from kugiri.align import nextfire
+
+        t0 = time.perf_counter()
+        em = np.load(src_run / f"{kid}.emission.npy")
+        meta = json.loads((src_run / f"{kid}.emission.vocab.json").read_text(encoding="utf-8"))
+        src = load_result(src_run / f"{kid}.json") if (src_run / f"{kid}.json").exists() else None
+        dur_s = src.audio_dur_s if src and src.audio_dur_s else em.shape[0] * meta["frame_ms"] / 1000.0
+        res = nextfire.align_lines(lines, em, meta["vocab"], meta["blank"], mode=mode, audio_dur_s=dur_s,
+                                   margin_ms=margin_ms)
+        res.kid, res.audio_source, res.model, res.device = kid, audio_source, nextfire.MODEL_ID, "cpu (cached emission)"
+        res.emission_s = src.emission_s if src else 0.0
+        res.chunk_s = src.chunk_s if src else 0.0
+        res.elapsed_s = time.perf_counter() - t0
+        res.peak_rss_mb = nextfire.peak_rss_mb()
+        if emission_out is not None:
+            import shutil
+
+            out = Path(emission_out)
+            out.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(src_run / f"{kid}.emission.npy", out)
+            shutil.copyfile(src_run / f"{kid}.emission.vocab.json", out.with_suffix(".vocab.json"))
+        return res, em
+
+    return fn
+
+
 def run(
     kids: list[str],
     run_dir: Path,
@@ -99,8 +135,11 @@ def run(
     kmbase: Path = KMBASE_DIR,
     emitter: Any = None,
     align_fn: Any = None,
+    emissions_from: Path | None = None,
+    reflag: bool = False,
 ) -> dict:
-    """Process ``kids`` (resumable) and return ``aggregate()`` output. ``align_fn``/``emitter`` are for tests."""
+    """Process ``kids`` (resumable) and return ``aggregate()`` output. ``align_fn``/``emitter`` are for tests.
+    ``emissions_from``: decode the cached emissions of that run dir instead of running the model."""
     from kugiri.align import nextfire
 
     run_dir.mkdir(parents=True, exist_ok=True)
@@ -114,6 +153,8 @@ def run(
     cfg.update(device=device or "auto", margin_ms=margin_ms, chunk_s=chunk_s)
     cfg_path.write_text(json.dumps(cfg, indent=1), encoding="utf-8")
 
+    if emissions_from is not None:
+        align_fn = cached_emission_align_fn(Path(emissions_from))
     align_fn = align_fn or nextfire.align_song
     if emitter is None and align_fn is nextfire.align_song:
         emitter = nextfire.NextFireEmitter(device)
@@ -129,9 +170,13 @@ def run(
             cached = cache.exists()
             if cached:
                 res = load_result(cache)
+                if reflag:
+                    flags_mod.apply_flags(res, flags_mod.FlagModel.load())
+                    save_result(res, cache)
+                    write_ass(run_dir / f"{kid}.hyp.ass", lines, res, snap)
             else:
                 ap = audio_path_for(kid, audio_source, audio_dir, vocals_dir)
-                if not ap.exists():
+                if emissions_from is None and not ap.exists():
                     raise FileNotFoundError(f"missing audio {ap}")
                 res, _ = align_fn(
                     ap, lines, emitter, mode=mode, margin_ms=margin_ms, chunk_s=chunk_s, kid=kid,
@@ -178,6 +223,8 @@ def run(
             chunk_s=float(r.chunk_s) if r else float("nan"),
             audio_dur_s=float(r.audio_dur_s) if r else float("nan"),
             device=r.device if r else "",
+            song_conf=float(r.song_conf) if r else float("nan"),
+            song_failed=bool(r.song_failed) if r else False,
         )
         rows.append(row)
     write_scores(run_dir / "scores.parquet", rows)
@@ -224,13 +271,15 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--kid", action="append", default=[], help="explicit kid (repeatable); overrides --kids-file")
     ap.add_argument("--limit", type=int, default=0, help="first N kids only (0 = all)")
     ap.add_argument("--audio-source", choices=("mix", "vocals"), default="mix")
-    ap.add_argument("--mode", choices=("global", "oracle-lines"), default="global")
+    ap.add_argument("--mode", choices=("global", "oracle-lines", "robust"), default="global")
     ap.add_argument("--device", default=None, help="cpu | cuda | cuda:0 (default: cuda if available)")
     ap.add_argument("--runs-dir", type=Path, default=DATA_DIR / "runs")
     ap.add_argument("--margin-ms", type=int, default=300, help="oracle-lines window margin")
     ap.add_argument("--chunk-s", type=float, default=0.0, help="emission window in s (0 = whole song, like yohane)")
     ap.add_argument("--no-snap", action="store_true", help="score raw token ends instead of snapped ends")
     ap.add_argument("--save-emissions", action="store_true")
+    ap.add_argument("--emissions-from", type=Path, default=None, help="decode the cached emissions of this run dir (CPU)")
+    ap.add_argument("--reflag", action="store_true", help="re-apply the line flag model to cached results (robust)")
     ap.add_argument("--show", type=int, default=0, help="print N lines per song: syllable[ref|hyp start s]")
     a = ap.parse_args(argv)
     for stream in (sys.stdout, sys.stderr):  # a redirected Windows console is cp1252
@@ -244,7 +293,7 @@ def main(argv: list[str] | None = None) -> int:
     agg = run(
         kids, a.runs_dir / a.run_name, mode=a.mode, audio_source=a.audio_source, device=a.device,
         snap=not a.no_snap, margin_ms=a.margin_ms, chunk_s=a.chunk_s, save_emissions=a.save_emissions,
-        show=a.show,
+        show=a.show, emissions_from=a.emissions_from, reflag=a.reflag,
     )
     print(format_table(agg))
     return 0

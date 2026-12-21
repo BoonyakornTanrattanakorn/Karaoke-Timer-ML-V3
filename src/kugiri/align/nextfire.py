@@ -27,6 +27,9 @@ Modes -- READ THIS BEFORE QUOTING NUMBERS:
 
 * ``global``       honest baseline. Uses ONLY audio + lyrics text (syllable order and letters).
                    No reference time is read. One CTC alignment over the whole song, like yohane.
+* ``robust``       Stage A v2, same inputs as ``global`` (audio + lyrics only, no reference time):
+                   blank penalty inside lines, simultaneous duplicate lines tied, held-note
+                   syllables placed mid-note, line review flags. See ``kugiri.align.robust``.
 * ``oracle-lines`` DIAGNOSTIC / upper-bound-ish. USES REFERENCE TIMES: every line is aligned
                    inside ``[first sung syllable start - margin, last sung syllable end + margin]``
                    of the KM .ass (leading/trailing gap syllables are display lead-in/out that
@@ -60,7 +63,7 @@ MODEL_ID = "NextFire/mms-300m-ForcedAligner-karaoke-ja-Latn"
 SAMPLE_RATE = 16000
 FRAME_SAMPLES = 320  # wav2vec2 conv stride: 20 ms at 16 kHz
 RECEPTIVE_SAMPLES = 400
-MODES = ("global", "oracle-lines")
+MODES = ("global", "oracle-lines", "robust")
 DEFAULT_MARGIN_MS = 300
 DEFAULT_MAX_WHOLE_S = 480.0
 
@@ -295,6 +298,10 @@ def align_lines(
     (``oracle-lines`` reads the reference start/end of each line's first/last sung syllable)."""
     if mode not in MODES:
         raise ValueError(f"mode must be one of {MODES}")
+    if mode == "robust":
+        from kugiri.align.robust import align_lines_robust
+
+        return align_lines_robust(lines, emission, vocab, blank, audio_dur_s=audio_dur_s)
     res = AlignResult(mode=mode, uses_reference_times=(mode == "oracle-lines"))
     T = int(emission.shape[0])
     dur_ms = int(round(audio_dur_s * 1000))
@@ -404,7 +411,7 @@ def align_song(
 ) -> tuple[AlignResult, np.ndarray | None]:
     """Align the KM syllables of ``lines`` to ``audio_path``. Never raises (see ``AlignResult.failed``).
 
-    ``mode``: ``global`` (no reference times) or ``oracle-lines`` (uses reference line times).
+    ``mode``: ``global`` / ``robust`` (no reference times) or ``oracle-lines`` (uses reference line times).
     ``emitter`` defaults to :class:`NextFireEmitter(device)`; tests pass a fake with ``vocab``/``blank``.
     Returns ``(result, emission)``; ``emission`` is ``[T, V]`` log-probs at ~20 ms (None on failure).
     ``emission_out`` saves it as ``.npy`` (float32) plus ``<name>.vocab.json`` beside it.
