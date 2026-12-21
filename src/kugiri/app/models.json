@@ -1,0 +1,34 @@
+{
+  "schema": 1,
+  "note": "What the app downloads on first run. Every download needs a SHA-256. To ship the Stage B refiner: upload the files, then fill in url, sha256 and size of each refiner file below (model.pt is the one that matters) and change 'name'. Nothing else needs to change.",
+  "aligner": {
+    "repo": "NextFire/mms-300m-ForcedAligner-karaoke-ja-Latn",
+    "revision": "2ab2b5f46539ee284703c281f286b01d2410ee12",
+    "url_template": "https://huggingface.co/{repo}/resolve/{revision}/{name}",
+    "files": [
+      {"name": "added_tokens.json", "size": 30, "sha256": "ad6e3518e1ac75c1f277c3af874f8d73e62efe8bfb9ed78ff1745e6cffdd8318"},
+      {"name": "config.json", "size": 2034, "sha256": "665dbd5be3a170d0b53f86e702a4f65f755471a2d81c1e0cf35ba566a72bf382"},
+      {"name": "processor_config.json", "size": 299, "sha256": "8bc3c8d6d97ea61524d5c15d8554b4baf072d2264c0bda1839bc7a822c200d66"},
+      {"name": "tokenizer_config.json", "size": 1364, "sha256": "b96525cd12d87182b9edd1613b47bc691f64184ad9d37c8a2f8b44a5fb3b8043"},
+      {"name": "vocab.json", "size": 331, "sha256": "26dc928520b2bde28e1c9e7fd425aae6b4eb40cd992bcb0bcc16ca6fada46491"},
+      {"name": "model.safetensors", "size": 1261938632, "sha256": "4d1d6fbb543534ab32bcceac5f5a42052c7fde3d16a83cbbce858473d5735042"}
+    ]
+  },
+  "ffmpeg": {
+    "platform": "win32",
+    "version": "8.1.1",
+    "url": "https://github.com/GyanD/codexffmpeg/releases/download/8.1.1/ffmpeg-8.1.1-essentials_build.zip",
+    "sha256": "6f58ce889f59c311410f7d2b18895b33c03456463486f3b1ebc93d97a0f54541",
+    "size": 109282242,
+    "license": "GPL-3.0-or-later (gyan.dev 'essentials' build, https://www.gyan.dev/ffmpeg/builds/)"
+  },
+  "refiner": {
+    "name": "pilot_v2",
+    "local_dir": "refine/pilot_v2",
+    "files": [
+      {"name": "model.pt", "required": true, "url": null, "sha256": null, "size": null},
+      {"name": "infer_config.json", "required": false, "url": null, "sha256": null, "size": null},
+      {"name": "bias.json", "required": false, "url": null, "sha256": null, "size": null}
+    ]
+  }
+}

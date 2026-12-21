@@ -1,0 +1,73 @@
+"""Where the app keeps its files, and the settings that survive a restart.
+
+``%LOCALAPPDATA%\\Kugiri`` on Windows (``~/.local/share/kugiri`` elsewhere); the environment variable
+``KUGIRI_APP_HOME`` overrides it. Everything the app downloads goes below it:
+
+    tools/ffmpeg/<version>/ffmpeg.exe
+    models/aligner/<revision>/...        (Hugging Face files of the Stage A model)
+    models/refiner/<sha256 prefix>/...   (Stage B)
+    settings.json
+    kugiri-app.log
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+from dataclasses import asdict, dataclass
+from pathlib import Path
+
+ENV_HOME = "KUGIRI_APP_HOME"
+DEVICES = ("auto", "gpu", "cpu")
+
+
+def app_home() -> Path:
+    env = os.environ.get(ENV_HOME)
+    if env:
+        return Path(env).expanduser()
+    if sys.platform == "win32":
+        base = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
+        return Path(base) / "Kugiri"
+    base = os.environ.get("XDG_DATA_HOME") or str(Path.home() / ".local" / "share")
+    return Path(base) / "kugiri"
+
+
+@dataclass
+class Settings:
+    device: str = "auto"  # auto | gpu | cpu
+    refiner_path: str = ""  # explicit Stage B model file; "" = automatic
+    last_dir: str = ""  # where the file dialogs start
+
+    def normalised(self) -> Settings:
+        dev = self.device if self.device in DEVICES else "auto"
+        return Settings(dev, str(self.refiner_path or ""), str(self.last_dir or ""))
+
+
+def settings_path(home: Path | None = None) -> Path:
+    return (home or app_home()) / "settings.json"
+
+
+def load_settings(home: Path | None = None) -> Settings:
+    """Missing or damaged settings file -> defaults (never an error: this is only a convenience)."""
+    try:
+        data = json.loads(settings_path(home).read_text(encoding="utf-8"))
+        known = {k: v for k, v in data.items() if k in Settings.__dataclass_fields__ and isinstance(v, str)}
+        return Settings(**known).normalised()
+    except (OSError, ValueError, TypeError, AttributeError):
+        return Settings()
+
+
+def save_settings(s: Settings, home: Path | None = None) -> None:
+    p = settings_path(home)
+    try:
+        p.parent.mkdir(parents=True, exist_ok=True)
+        tmp = p.with_name(p.name + ".tmp")
+        tmp.write_text(json.dumps(asdict(s.normalised()), indent=1), encoding="utf-8")
+        os.replace(tmp, p)
+    except OSError:
+        pass  # a settings file that cannot be written must not stop a song
+
+
+def log_path(home: Path | None = None) -> Path:
+    return (home or app_home()) / "kugiri-app.log"
