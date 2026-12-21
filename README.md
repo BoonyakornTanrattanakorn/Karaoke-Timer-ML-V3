@@ -56,6 +56,12 @@ uv run python -m kugiri.refine.infer --run-name pilot_global_v2 --out-run pilot_
 uv run python -m kugiri.refine.report --runs pilot_global_v2 pilot_refined_v2 --labels "Stage A" "Stage B" \
     --splits test,val --compare-to 0 --extra-stats
 
+# Stage B on thousands of songs: features first, then streaming training (add --resume to continue a stopped run)
+uv run python -m kugiri.refine.features --kids-file data/manifest/full_run/feats_kids.txt --workers 4
+uv run python -m kugiri.refine.train --run-name full_global_v2 --splits-file data/manifest/train_splits.parquet \
+    --stream --workers 4 --half-ms 480 --amp --max-items-per-epoch 1000000 --exclude-kids drop.txt \
+    --meta-cache data/refine/full_v1/meta.pkl --seed 0 --out data/refine/full_v1/seed_0
+
 # Live progress bars for a running download / sharded Stage A run (read-only, safe to close)
 uv run --no-sync python -m kugiri.progress
 

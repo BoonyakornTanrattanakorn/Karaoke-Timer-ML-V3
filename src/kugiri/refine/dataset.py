@@ -74,6 +74,11 @@ class SongData:
     frame_ms: float = 20.0
     blank: int = 0
     has_ref: bool = True
+    # streaming metadata (arrays stay empty/None when loaded via load_song_meta)
+    feat_paths: list[Path] = field(default_factory=list)
+    emis_path: Path | None = None
+    n_vocab: int = 0
+    n_mel: int = 0
     # boundary table (derived)
     b_unit: np.ndarray = field(default=None)  # type: ignore[assignment]
     b_kind: np.ndarray = field(default=None)  # type: ignore[assignment]
@@ -154,6 +159,90 @@ def build_song(
         dur_ms=float(dur_ms), feats=list(feats), emis=emission_probs, frame_ms=float(frame_ms),
         blank=int(blank), has_ref=has_ref,
     )
+
+
+def npy_shape(path: str | Path) -> tuple[int, ...]:
+    """Read a ``.npy`` file's array shape from its header without reading data or keeping an mmap open."""
+    with open(path, "rb") as f:
+        major, minor = np.lib.format.read_magic(f)
+        if (major, minor) == (1, 0):
+            shape, _fortran, _dtype = np.lib.format.read_array_header_1_0(f)
+        elif (major, minor) == (2, 0):
+            shape, _fortran, _dtype = np.lib.format.read_array_header_2_0(f)
+        else:
+            shape, _fortran, _dtype = np.lib.format._read_array_header(f, (major, minor))
+    return tuple(int(x) for x in shape)
+
+
+def load_song_meta(
+    kid: str,
+    run_dir: Path,
+    *,
+    kmbase: Path | None = None,
+    sources: Sequence[str] = ("mix",),
+    feats_dir: Path | None = None,
+    audio_dir: Path | None = None,
+    vocals_dir: Path | None = None,
+    lines_dur: tuple[list[Line], float] | None = None,
+    gap_hint: bool = True,
+) -> SongData:
+    """Like ``load_song``, but holds NO emission or mel arrays — only structure, times, and file paths."""
+    from kugiri.config import AUDIO_DIR, KMBASE_DIR, VOCALS_DIR
+    from kugiri.eval.run import load_reference
+    from kugiri.refine import features as F
+
+    run_dir = Path(run_dir)
+    lines, dur = lines_dur if lines_dur is not None else load_reference(kid, kmbase or KMBASE_DIR)
+    jp = run_dir / f"{kid}.json"
+    if not jp.exists():
+        raise FileNotFoundError(f"no Stage A result {jp}")
+    res = load_result(jp)
+    if res.failed:
+        raise ValueError(f"Stage A failed for {kid}: {res.error}")
+    ep = run_dir / f"{kid}.emission.npy"
+    vp = run_dir / f"{kid}.emission.vocab.json"
+    if not ep.exists() or not vp.exists():
+        raise FileNotFoundError(f"no saved emission for {kid} (run Stage A with --save-emissions)")
+    meta = json.loads(vp.read_text(encoding="utf-8"))
+    eshape = npy_shape(ep)
+    if len(eshape) != 2:
+        raise ValueError(f"expected 2D emission array for {kid}, got {eshape}")
+    n_vocab = eshape[1]
+    feat_paths: list[Path] = []
+    n_mel = 0
+    for src in sources:
+        p = F.ensure_features(kid, src, feats_dir=feats_dir or F.FEATS_DIR, audio_dir=audio_dir or AUDIO_DIR,
+                              vocals_dir=vocals_dir or VOCALS_DIR)
+        if p is None:
+            raise FileNotFoundError(f"no {src} audio for {kid}")
+        fshape = npy_shape(p)
+        if len(fshape) != 2:
+            raise ValueError(f"expected 2D feature array for {kid}/{src}, got {fshape}")
+        if n_mel and fshape[1] != n_mel:
+            raise ValueError(f"mismatched feature width for {kid}/{src}: {fshape[1]} != {n_mel}")
+        n_mel = fshape[1]
+        feat_paths.append(Path(p))
+    dur_ms = (res.audio_dur_s or dur) * 1000.0
+    song = build_song(kid, lines, res, dur_ms=dur_ms, feats=[], emission_probs=None,
+                      frame_ms=float(meta.get("frame_ms", 20.0)), blank=int(meta.get("blank", 0)), gap_hint=gap_hint)
+    song.feat_paths = feat_paths
+    song.emis_path = ep
+    song.n_vocab = n_vocab
+    song.n_mel = n_mel
+    return song
+
+
+def hydrate_song(song: SongData) -> SongData:
+    """Load emission and feature files sequentially as whole arrays into RAM (no mmap random seeks)."""
+    feats = song.feats
+    if not feats and song.feat_paths:
+        feats = [np.load(p) for p in song.feat_paths]
+    emis = song.emis
+    if emis is None and song.emis_path is not None:
+        emis = np.exp(np.load(song.emis_path)).astype(np.float16)
+    if feats is song.feats and emis is song.emis:
+        return song
+    return replace(song, feats=feats, emis=emis)
 
 
 def load_song(

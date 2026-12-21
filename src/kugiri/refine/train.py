@@ -26,6 +26,8 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import os
+import random
 import sys
 import time
 from dataclasses import asdict, dataclass
@@ -37,6 +39,32 @@ from kugiri.config import DATA_DIR, KMBASE_DIR, MANIFEST_DIR
 from kugiri.refine.dataset import (
     DEFAULT_HALF_MS, HOP_MS, KIND_NAMES, SongData, all_items, coverage, iter_batches, load_song, n_signal_channels,
 )
+
+
+def _atomic_write_text(text: str, path: Path) -> None:
+    path = Path(path)
+    tmp = path.with_name(f".{path.name}.tmp.{os.getpid()}")
+    tmp.write_text(text, encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def _atomic_save_torch(obj, path: Path) -> None:
+    import torch
+
+    path = Path(path)
+    tmp = path.with_name(f".{path.name}.tmp.{os.getpid()}")
+    torch.save(obj, tmp)
+    os.replace(tmp, path)
+
+
+def _song_dims(song: SongData) -> tuple[int, int, int]:
+    """(n_sources, mel_dim, vocab) without requiring emission/mel arrays to be loaded."""
+    if song.feats:
+        n_sources, mel = len(song.feats), int(song.feats[0].shape[1])
+    else:
+        n_sources, mel = len(song.feat_paths), int(song.n_mel)
+    vocab = int(song.emis.shape[1]) if song.emis is not None else int(song.n_vocab)
+    return n_sources, mel, vocab
 
 
 def window_bins(cfg: "TrainConfig") -> tuple[int, int]:
@@ -111,95 +139,291 @@ def val_errors(model, songs: list[SongData], device: str, decode: str, q: float 
 
 
 def train_model(train: list[SongData], val: list[SongData], cfg: TrainConfig, out_dir: Path, device: str,
-                log=print, prefix: str = "") -> dict:
+                log=print, prefix: str = "", *, stream: bool = False, workers: int = 4, pool_songs: int = 64,
+                interleave: int = 4, max_per_song: int = 0, prefetch: int = 2, ipc_dtype: str = "float32",
+                resume: bool = False, progress_every: float = 30.0) -> dict:
     import torch
 
     from kugiri.refine.infer import fit_bias
     from kugiri.refine.model import Refiner, n_params
+    from kugiri.refine.stream import (
+        StreamPool,
+        count_epoch_batches,
+        estimate_total_steps,
+        select_epoch_songs,
+        song_kids_hash,
+        song_valid_indices,
+    )
 
+    out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
+    last_path = out_dir / f"{prefix}last.pt"
+    model_path = out_dir / f"{prefix}model.pt"
+    log_path = out_dir / f"{prefix}train_log.json"
+    bias_path = out_dir / f"{prefix}bias.json"
+
     torch.manual_seed(cfg.seed)
     np.random.seed(cfg.seed)
+    random.seed(cfg.seed)
     half = window_bins(cfg)
     L = sum(half) + 1
     first = train[0]
-    vocab = first.emis.shape[1] if first.emis is not None else 0
-    c_sig = n_signal_channels(len(first.feats), vocab, mel=first.feats[0].shape[1] if first.feats else 0)
+    n_sources, mel, vocab = _song_dims(first)
+    c_sig = n_signal_channels(n_sources, vocab, mel=mel)
     model = Refiner(c_sig, L, d=cfg.d_model, dropout=cfg.dropout, n_left=half[0]).to(device)
     model.kinds = tuple(cfg.kinds)
-    log(f"model: {n_params(model) / 1e6:.2f} M params, window -{half[0] * HOP_MS}/+{half[1] * HOP_MS} ms ({L} bins), "
-        f"kinds {cfg.kinds}, gap hint {cfg.gap_hint}, c_sig {c_sig}")
-    bias = fit_bias(train)
-    (out_dir / f"{prefix}bias.json").write_text(json.dumps(bias, indent=1), encoding="utf-8")
-    cov = coverage(train, cfg.left_ms or cfg.half_ms, cfg.right_ms or cfg.half_ms)
-    log(f"train Stage A within window: {cov}; constant bias {bias}")
 
-    items = all_items(train, cfg.kinds, only_ok=True)
-    if cfg.max_items_per_epoch and len(items) > cfg.max_items_per_epoch:
-        pass  # subsampled per epoch below
-    steps_per_epoch = math.ceil(min(len(items), cfg.max_items_per_epoch or len(items)) / cfg.batch_size)
-    total = steps_per_epoch * cfg.epochs
+    kids_hash = song_kids_hash(train)
+    resume_meta = {
+        "cfg": asdict(cfg),
+        "stream": bool(stream),
+        "pool_songs": int(pool_songs) if stream else 0,
+        "interleave": int(interleave) if stream else 0,
+        "max_per_song": int(max_per_song) if stream else 0,
+        "n_train_songs": len(train),
+        "train_kids_hash": kids_hash,
+    }
+
+    if stream:
+        raw_counts = [len(song_valid_indices(s, cfg.kinds, only_ok=True)) for s in train]
+        song_counts = [min(c, max_per_song) if max_per_song > 0 else c for c in raw_counts]
+        total_items = sum(song_counts)
+        total = estimate_total_steps(
+            train, cfg.kinds, seed=cfg.seed, epochs=cfg.epochs, batch_size=cfg.batch_size,
+            pool_songs=pool_songs, max_items_per_epoch=cfg.max_items_per_epoch, max_per_song=max_per_song,
+            only_ok=True,
+        )
+        steps_per_epoch = max(1, math.ceil(total / max(cfg.epochs, 1)))
+        items: list[tuple[int, int]] = []
+    else:
+        song_counts = []
+        items = all_items(train, cfg.kinds, only_ok=True)
+        total_items = len(items)
+        steps_per_epoch = math.ceil(min(len(items), cfg.max_items_per_epoch or len(items)) / cfg.batch_size)
+        total = steps_per_epoch * cfg.epochs
+
+    if total <= 0:
+        raise ValueError("no usable training boundaries for the selected kinds/config")
+
     opt = torch.optim.AdamW(model.parameters(), lr=cfg.lr, weight_decay=cfg.weight_decay)
     sched = torch.optim.lr_scheduler.OneCycleLR(opt, max_lr=cfg.lr, total_steps=total, pct_start=0.1, anneal_strategy="cos")
     rng = np.random.default_rng(cfg.seed)
 
-    hist, best, bad = [], float("inf"), 0
-    base_val = val_errors(model, val, device, cfg.decode, cfg.val_q) if val else {}
-    if base_val:
-        log(f"val Stage A: onset MAE {base_val['a_onset_mae']:.1f} ms, end MAE {base_val['a_end_mae']:.1f}, "
-            f"line-end MAE {base_val['a_line_mae']:.1f}")
-    for ep in range(1, cfg.epochs + 1):
-        t0 = time.perf_counter()
-        model.train()
-        ep_items = items
-        if cfg.max_items_per_epoch and len(items) > cfg.max_items_per_epoch:
-            sel = rng.choice(len(items), cfg.max_items_per_epoch, replace=False)
-            ep_items = [items[i] for i in sel]
-        tot, cnt = 0.0, 0
-        for b in iter_batches(train, ep_items, cfg.batch_size, half, shuffle=True, seed=int(rng.integers(1 << 30)),
-                              jitter_ms=cfg.jitter_ms, sigma_ms=cfg.sigma_ms, augment=True,
-                              perturb_p=cfg.perturb_p, perturb_ms=cfg.perturb_ms):
-            if not b.valid.any():
-                continue
-            with torch.autocast(device_type="cuda", dtype=torch.bfloat16, enabled=cfg.amp and str(device).startswith("cuda")):
-                logits = model(torch.from_numpy(b.sig).to(device), torch.from_numpy(b.cls).to(device),
-                               torch.from_numpy(b.kind).to(device), torch.from_numpy(b.scal).to(device))
-            lab = torch.from_numpy(b.label).to(device)
-            ok = torch.from_numpy(b.valid).to(device)
-            loss = -(lab * torch.log_softmax(logits.float(), dim=1)).sum(1)
-            loss = (loss * ok).sum() / ok.sum().clamp(min=1)
-            opt.zero_grad(set_to_none=True)
-            loss.backward()
-            torch.nn.utils.clip_grad_norm_(model.parameters(), 2.0)
-            opt.step()
-            if sched.last_epoch < total - 1:
-                sched.step()
-            tot += float(loss.detach()) * int(ok.sum())
-            cnt += int(ok.sum())
-        row = {"epoch": ep, "train_loss": tot / max(cnt, 1), "seconds": time.perf_counter() - t0}
-        if val:
-            row.update(val_errors(model, val, device, cfg.decode, cfg.val_q))
-        hist.append(row)
-        msg = f"ep {ep:2d} loss {row['train_loss']:.3f} ({row['seconds']:.0f}s)"
-        if val:
-            msg += (f" | val onset MAE {row['b_onset_mae']:.1f} (A {row['a_onset_mae']:.1f}) on100 {row['b_on100']:.1%}"
-                    f" end MAE {row['b_end_mae']:.1f} (A {row['a_end_mae']:.1f}) line {row['b_line_mae']:.1f}"
-                    f" (A {row['a_line_mae']:.1f})")
-        log(msg)
-        score = row.get("score", -row["train_loss"])
-        if score < best:
-            best, bad = score, 0
-            torch.save({"state": model.state_dict(), "model_cfg": model.cfg, "decode": cfg.decode,
-                        "sources": list(cfg.sources), "train_cfg": asdict(cfg), "epoch": ep, "val": row,
-                        "bias": bias, "kinds": list(cfg.kinds)}, out_dir / f"{prefix}model.pt")
-        else:
-            bad += 1
-            if bad >= cfg.patience:
+    hist: list[dict] = []
+    best, bad = float("inf"), 0
+    start_ep = 1
+    global_step = 0
+    perm_cycle, perm_pos = 0, 0
+    stopped_early = False
+
+    if resume:
+        if not last_path.exists():
+            raise FileNotFoundError(f"cannot resume: {last_path} does not exist")
+        ck = torch.load(last_path, map_location="cpu", weights_only=False)
+        saved_meta = ck.get("resume_meta")
+        if saved_meta != resume_meta:
+            diffs = []
+            if isinstance(saved_meta, dict):
+                for key in sorted(set(saved_meta) | set(resume_meta)):
+                    if saved_meta.get(key) != resume_meta.get(key):
+                        diffs.append(f"{key}: saved={saved_meta.get(key)!r} vs current={resume_meta.get(key)!r}")
+            else:
+                diffs.append("missing resume_meta in checkpoint")
+            raise ValueError("cannot resume with a different config: " + "; ".join(diffs))
+        model.load_state_dict(ck["state"])
+        model.kinds = tuple(ck.get("kinds", cfg.kinds))
+        opt.load_state_dict(ck["opt"])
+        sched.load_state_dict(ck["sched"])
+        rng.bit_generator.state = ck["rng_np"]
+        if ck.get("rng_np_global") is not None:
+            np.random.set_state(ck["rng_np_global"])
+        if ck.get("rng_torch") is not None:
+            torch.set_rng_state(ck["rng_torch"].cpu())
+        if ck.get("rng_cuda") is not None and str(device).startswith("cuda") and torch.cuda.is_available():
+            torch.cuda.set_rng_state_all([s.cpu() for s in ck["rng_cuda"]])
+        if ck.get("rng_py") is not None:
+            random.setstate(ck["rng_py"])
+        hist = list(ck["hist"])
+        best = float(ck["best"])
+        bad = int(ck["bad"])
+        start_ep = int(ck["epoch"]) + 1
+        global_step = int(ck["global_step"])
+        perm_cycle = int(ck["perm_cycle"])
+        perm_pos = int(ck["perm_pos"])
+        bias = ck["bias"]
+        cov = ck["cov"]
+        base_val = ck["val_stage_a"]
+        stopped_early = bool(ck.get("stopped_early", False))
+        log(f"resumed from {last_path} after epoch {ck['epoch']} (step {global_step}/{total}, best {best:.1f}, bad {bad})")
+        if stopped_early or start_ep > cfg.epochs:
+            log(f"nothing left to train (stopped_early={stopped_early}, epoch {ck['epoch']}/{cfg.epochs})")
+            return {"best": best, "history": hist, "bias": bias}
+    else:
+        log(f"model: {n_params(model) / 1e6:.2f} M params, window -{half[0] * HOP_MS}/+{half[1] * HOP_MS} ms ({L} bins), "
+            f"kinds {cfg.kinds}, gap hint {cfg.gap_hint}, c_sig {c_sig}, stream {stream}")
+        bias = fit_bias(train)
+        _atomic_write_text(json.dumps(bias, indent=1), bias_path)
+        cov = coverage(train, cfg.left_ms or cfg.half_ms, cfg.right_ms or cfg.half_ms)
+        log(f"train Stage A within window: {cov}; constant bias {bias}")
+        base_val = val_errors(model, val, device, cfg.decode, cfg.val_q) if val else {}
+        if base_val:
+            log(f"val Stage A: onset MAE {base_val['a_onset_mae']:.1f} ms, end MAE {base_val['a_end_mae']:.1f}, "
+                f"line-end MAE {base_val['a_line_mae']:.1f}")
+
+    stream_pool: StreamPool | None = None
+    try:
+        if stream:
+            stream_pool = StreamPool(
+                workers=workers,
+                batch_size=cfg.batch_size,
+                c_sig=c_sig,
+                win_bins=L,
+                prefetch=prefetch,
+                interleave=interleave,
+                pool_songs=pool_songs,
+                ipc_dtype=ipc_dtype,
+            )
+            log(f"stream pool: {stream_pool.workers} workers, pool_songs {pool_songs}, interleave {interleave}, "
+                f"max_per_song {max_per_song}, shm {stream_pool.shm_total_bytes / 1e6:.1f} MB ({ipc_dtype})")
+
+        for ep in range(start_ep, cfg.epochs + 1):
+            t0 = time.perf_counter()
+            t_prog = t0
+            model.train()
+            if stream:
+                assert stream_pool is not None
+                ep_songs, perm_cycle, perm_pos = select_epoch_songs(
+                    song_counts, seed=cfg.seed, perm_cycle=perm_cycle, perm_pos=perm_pos,
+                    max_items_per_epoch=cfg.max_items_per_epoch,
+                )
+                batch_iter = stream_pool.iter_epoch(
+                    train,
+                    ep_songs,
+                    epoch=ep,
+                    base_seed=cfg.seed,
+                    half_bins=half,
+                    jitter_ms=cfg.jitter_ms,
+                    sigma_ms=cfg.sigma_ms,
+                    augment=True,
+                    vocab=vocab,
+                    perturb_p=cfg.perturb_p,
+                    perturb_ms=cfg.perturb_ms,
+                    kinds=cfg.kinds,
+                    only_ok=True,
+                    max_per_song=max_per_song,
+                    copy_out=False,
+                )
+                ep_steps_expected = count_epoch_batches(song_counts, ep_songs, pool_songs=pool_songs, batch_size=cfg.batch_size)
+            else:
+                ep_items = items
+                if cfg.max_items_per_epoch and len(items) > cfg.max_items_per_epoch:
+                    sel = rng.choice(len(items), cfg.max_items_per_epoch, replace=False)
+                    ep_items = [items[i] for i in sel]
+                batch_iter = iter_batches(
+                    train, ep_items, cfg.batch_size, half, shuffle=True, seed=int(rng.integers(1 << 30)),
+                    jitter_ms=cfg.jitter_ms, sigma_ms=cfg.sigma_ms, augment=True,
+                    perturb_p=cfg.perturb_p, perturb_ms=cfg.perturb_ms,
+                )
+                ep_steps_expected = steps_per_epoch
+
+            tot, cnt = 0.0, 0
+            seen_bounds = 0
+            for b in batch_iter:
+                global_step += 1
+                seen_bounds += int(b.sig.shape[0])
+                if b.valid.any():
+                    sig_t = torch.from_numpy(b.sig).to(device)
+                    if sig_t.dtype != torch.float32:
+                        sig_t = sig_t.float()
+                    with torch.autocast(device_type="cuda", dtype=torch.bfloat16, enabled=cfg.amp and str(device).startswith("cuda")):
+                        logits = model(sig_t, torch.from_numpy(b.cls).to(device),
+                                       torch.from_numpy(b.kind).to(device), torch.from_numpy(b.scal).to(device))
+                    lab = torch.from_numpy(b.label).to(device)
+                    ok = torch.from_numpy(b.valid).to(device)
+                    loss = -(lab * torch.log_softmax(logits.float(), dim=1)).sum(1)
+                    loss = (loss * ok).sum() / ok.sum().clamp(min=1)
+                    opt.zero_grad(set_to_none=True)
+                    loss.backward()
+                    torch.nn.utils.clip_grad_norm_(model.parameters(), 2.0)
+                    opt.step()
+                    if sched.last_epoch < total - 1:
+                        sched.step()
+                    tot += float(loss.detach()) * int(ok.sum())
+                    cnt += int(ok.sum())
+                now = time.perf_counter()
+                if now - t_prog >= progress_every:
+                    rate = seen_bounds / max(now - t0, 1e-6)
+                    log(f"[{global_step}/{total}] epoch-{ep} loss {tot / max(cnt, 1):.3f} {rate:.0f} b/s")
+                    t_prog = now
+
+            row = {
+                "epoch": ep,
+                "train_loss": tot / max(cnt, 1),
+                "seconds": time.perf_counter() - t0,
+                "n_items": seen_bounds,
+                "rate_bps": seen_bounds / max(time.perf_counter() - t0, 1e-6),
+                "steps": ep_steps_expected,
+            }
+            if val:
+                row.update(val_errors(model, val, device, cfg.decode, cfg.val_q))
+            hist.append(row)
+            msg = f"[{global_step}/{total}] epoch-{ep} loss {row['train_loss']:.3f} ({row['seconds']:.0f}s, {row['rate_bps']:.0f} b/s)"
+            if val:
+                msg += (f" | val onset MAE {row['b_onset_mae']:.1f} (A {row['a_onset_mae']:.1f}) on100 {row['b_on100']:.1%}"
+                        f" end MAE {row['b_end_mae']:.1f} (A {row['a_end_mae']:.1f}) line {row['b_line_mae']:.1f}"
+                        f" (A {row['a_line_mae']:.1f})")
+            log(msg)
+            score = row.get("score", -row["train_loss"])
+            if score < best:
+                best, bad = score, 0
+                _atomic_save_torch({"state": model.state_dict(), "model_cfg": model.cfg, "decode": cfg.decode,
+                                    "sources": list(cfg.sources), "train_cfg": asdict(cfg), "epoch": ep, "val": row,
+                                    "bias": bias, "kinds": list(cfg.kinds)}, model_path)
+            else:
+                bad += 1
+                if bad >= cfg.patience:
+                    stopped_early = True
+            _atomic_write_text(
+                json.dumps({"config": asdict(cfg), "coverage": cov, "bias": bias, "val_stage_a": base_val, "history": hist},
+                           indent=1),
+                log_path,
+            )
+            _atomic_save_torch({
+                "format_version": 1,
+                "epoch": ep,
+                "state": model.state_dict(),
+                "model_cfg": model.cfg,
+                "opt": opt.state_dict(),
+                "sched": sched.state_dict(),
+                "resume_meta": resume_meta,
+                "best": best,
+                "bad": bad,
+                "hist": hist,
+                "bias": bias,
+                "cov": cov,
+                "val_stage_a": base_val,
+                "global_step": global_step,
+                "total_steps": total,
+                "steps_per_epoch": steps_per_epoch,
+                "perm_cycle": perm_cycle,
+                "perm_pos": perm_pos,
+                "n_train_items": total_items,
+                "rng_np": rng.bit_generator.state,
+                "rng_np_global": np.random.get_state(),
+                "rng_torch": torch.get_rng_state(),
+                "rng_cuda": torch.cuda.get_rng_state_all() if str(device).startswith("cuda") and torch.cuda.is_available() else None,
+                "rng_py": random.getstate(),
+                "kinds": list(cfg.kinds),
+                "sources": list(cfg.sources),
+                "decode": cfg.decode,
+                "stopped_early": stopped_early,
+            }, last_path)
+            if stopped_early:
                 log(f"early stop at epoch {ep} (best {best:.1f})")
                 break
-        (out_dir / f"{prefix}train_log.json").write_text(
-            json.dumps({"config": asdict(cfg), "coverage": cov, "bias": bias, "val_stage_a": base_val, "history": hist},
-                       indent=1), encoding="utf-8")
+    finally:
+        if stream_pool is not None:
+            stream_pool.close()
     return {"best": best, "history": hist, "bias": bias}
 
 
@@ -263,11 +487,16 @@ def tune_end(model, val: list[SongData], device: str, log=print, decode: str = "
 
 def load_split_songs(run_dir: Path, splits: list[str], splits_file: Path, kmbase: Path, sources, *, limit: int = 0,
                      half_ms: int = DEFAULT_HALF_MS, min_coverage: float = 0.3, log=print,
-                     gap_hint: bool = False) -> list[SongData]:
+                     gap_hint: bool = False, exclude_kids: set[str] | None = None) -> list[SongData]:
     import pyarrow.parquet as pq
 
     rows = pq.read_table(splits_file).to_pylist()
     kids = [r["kid"] for r in rows if r["split"] in splits and r.get("usable", True)]
+    if exclude_kids:
+        before = len(kids)
+        kids = [k for k in kids if k not in exclude_kids]
+        if before != len(kids):
+            log(f"{'+'.join(splits)}: excluded {before - len(kids)} songs via --exclude-kids")
     if limit:
         kids = kids[:limit]
     out = []
@@ -350,14 +579,37 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--tag", default="", help="file prefix: 'end' -> end_model.pt, end_train_log.json, ...")
     ap.add_argument("--end-model", default=None, help="onset model only: companion end checkpoint (file in --out, "
                     "e.g. end_model.pt); recorded in model.pt and used when tuning")
+    ap.add_argument("--stream", action="store_true",
+                    help="streaming mode for large datasets: keep only metadata for train songs in RAM and "
+                    "read song pools sequentially in worker processes")
+    ap.add_argument("--workers", type=int, default=4, help="worker processes for streaming mode (default 4)")
+    ap.add_argument("--pool-songs", type=int, default=64, help="songs per sequential read pool in streaming mode")
+    ap.add_argument("--interleave", type=int, default=4,
+                    help="number of pools interleaved per wave (fixed independently of --workers for determinism)")
+    ap.add_argument("--max-per-song", type=int, default=0,
+                    help="optional per-song boundary cap per epoch in streaming mode (0 = no cap)")
+    ap.add_argument("--prefetch", type=int, default=2, help="shared-memory batch slots per worker")
+    ap.add_argument("--ipc-dtype", choices=("float32", "float16"), default="float32",
+                    help="dtype for batch signal tensors in shared memory")
+    ap.add_argument("--resume", action="store_true",
+                    help="resume from <out>/<prefix>last.pt (refuses a different config)")
+    ap.add_argument("--exclude-kids", type=Path, default=None,
+                    help="file with one kid per line (# comments) to drop from TRAIN only")
+    ap.add_argument("--meta-cache", type=Path, default=None,
+                    help="streaming: pickle of the loaded song metadata, reused by later seeds / resumes "
+                    "(delete it after re-running Stage A)")
+    ap.add_argument("--progress-every", type=float, default=30.0,
+                    help="minimum seconds between in-epoch progress lines")
     a = ap.parse_args(argv)
 
     import torch
 
     from kugiri.keepawake import keep_awake
+    from kugiri.refine.stream import cached_split_songs_meta, read_exclude_kids
 
     keep_awake()
     lower_priority()
+    log = lambda msg: print(msg, flush=True)
     device = a.device or ("cuda" if torch.cuda.is_available() else "cpu")
     sources = tuple(s for s in a.sources.split(",") if s)
     kinds = tuple(int(x) for x in a.kinds.split(",") if x != "")
@@ -370,17 +622,25 @@ def main(argv: list[str] | None = None) -> int:
     run_dir = a.runs_dir / a.run_name
     if a.merge:
         return merge_and_tune(a.merge, a.out, run_dir, a, sources, device)
+    exclude = read_exclude_kids(a.exclude_kids)
     # whole-song Stage A failures (< 30% of onsets within the window) are dropped from train AND from the
     # validation used for model selection only; inference / the report keep every song.
-    train = load_split_songs(run_dir, ["train"], a.splits_file, a.kmbase, sources, limit=a.limit_songs, half_ms=a.half_ms,
-                             gap_hint=a.gap_hint)
+    if a.stream:
+        train = cached_split_songs_meta(a.meta_cache, run_dir, ["train"], a.splits_file, a.kmbase, sources,
+                                        limit=a.limit_songs, half_ms=a.half_ms, log=log, gap_hint=a.gap_hint,
+                                        workers=a.workers, exclude_kids=exclude, progress_every=a.progress_every)
+    else:
+        train = load_split_songs(run_dir, ["train"], a.splits_file, a.kmbase, sources, limit=a.limit_songs,
+                                 half_ms=a.half_ms, log=log, gap_hint=a.gap_hint, exclude_kids=exclude)
     val = load_split_songs(run_dir, ["val"], a.splits_file, a.kmbase, sources, limit=a.limit_songs, half_ms=a.half_ms,
-                           gap_hint=a.gap_hint)
+                           log=log, gap_hint=a.gap_hint)
     if not train:
         print("no usable training songs", file=sys.stderr)
         return 1
     pre = f"{a.tag}_" if a.tag else ""
-    train_model(train, val, cfg, a.out, device, prefix=pre)
+    train_model(train, val, cfg, a.out, device, log=log, prefix=pre, stream=a.stream, workers=a.workers,
+                pool_songs=a.pool_songs, interleave=a.interleave, max_per_song=a.max_per_song,
+                prefetch=a.prefetch, ipc_dtype=a.ipc_dtype, resume=a.resume, progress_every=a.progress_every)
     from kugiri.refine.infer import load_model
 
     ck_path = a.out / f"{pre}model.pt"
@@ -394,9 +654,9 @@ def main(argv: list[str] | None = None) -> int:
             ck["end_model"] = a.end_model
         tuned = tune_inference(model, val, device, end_model=end_model)
     ck["infer"] = {k: v for k, v in tuned.items() if k != "table"}
-    torch.save(ck, ck_path)
-    (a.out / f"{pre}infer_config.json").write_text(json.dumps(tuned, indent=1), encoding="utf-8")
-    print(f"inference settings chosen on val: {ck['infer']}")
+    _atomic_save_torch(ck, ck_path)
+    _atomic_write_text(json.dumps(tuned, indent=1), a.out / f"{pre}infer_config.json")
+    print(f"inference settings chosen on val: {ck['infer']}", flush=True)
     return 0
 
 
