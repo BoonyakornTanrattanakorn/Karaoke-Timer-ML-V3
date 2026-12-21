@@ -56,6 +56,9 @@ uv run python -m kugiri.refine.infer --run-name pilot_global_v2 --out-run pilot_
 uv run python -m kugiri.refine.report --runs pilot_global_v2 pilot_refined_v2 --labels "Stage A" "Stage B" \
     --splits test,val --compare-to 0 --extra-stats
 
+# Live progress bars for a running download / sharded Stage A run (read-only, safe to close)
+uv run --no-sync python -m kugiri.progress
+
 # Surveys
 uv run python scripts/ass_survey.py
 uv run python scripts/mora_survey.py
