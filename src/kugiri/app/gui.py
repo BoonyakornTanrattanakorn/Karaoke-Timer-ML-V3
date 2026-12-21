@@ -7,6 +7,7 @@ tkinter is only touched from the main thread.
 from __future__ import annotations
 
 import ctypes
+import gc
 import logging
 import os
 import subprocess
@@ -179,10 +180,14 @@ class LyricsPreview(tk.Toplevel):
 
     def accept(self) -> None:
         self.result = self.lines()
-        self.destroy()
+        self._close()
 
     def cancel(self) -> None:
         self.result = None
+        self._close()
+
+    def _close(self) -> None:
+        self._entries.clear()  # tkinter variables must be freed on this (the main) thread, not by a later garbage collection
         self.destroy()
 
 
@@ -206,6 +211,8 @@ class KugiriApp:
         self.last_stage = ""
         self.t_start = 0.0
         self._retry_device: str | None = None
+        self._last_lines: list[str] | None = None
+        self._job_args: tuple[Path, Path] = (Path(), Path())
         self._auto_output = ""
         self.scale = max(1.0, root.winfo_fpixels("1i") / 96.0)
         root.title(TITLE)
@@ -581,6 +588,7 @@ class KugiriApp:
     def review_lyrics(self, prepared: LY.PreparedLyrics) -> list[str] | None:
         dlg = LyricsPreview(self.root, prepared, self.px)
         self.root.wait_window(dlg)
+        gc.collect()
         return dlg.result
 
     def start(self, device_override: str | None = None) -> None:
@@ -611,13 +619,16 @@ class KugiriApp:
         self.mode = "preparing"
         self._lock(True)
         self.bar.configure(value=0)
-        self._set(self.step_label, "Reading the lyrics…")
         self._set(self.msg, "", "TLabel")
         self.t_start = time.monotonic()
+        self._job_args = (song, out)
+        if device_override and self._last_lines:  # "try again on the CPU": the lyrics were already checked
+            self._launch(self._last_lines)
+            return
+        self._set(self.step_label, "Reading the lyrics…")
         self.root.configure(cursor="watch")
         rom = self.romanizer
         self.bg.start(lambda post, cancel: LY.prepare_lyrics(text, rom), name="kugiri-lyrics")
-        self._job_args = (song, out)
 
     def _on_prepared(self, prepared: LY.PreparedLyrics) -> None:
         self.root.configure(cursor="")
@@ -630,6 +641,10 @@ class KugiriApp:
         if not lines:
             self._finish_idle("There are no lyrics left to time.", error=True)
             return
+        self._launch(lines)
+
+    def _launch(self, lines: list[str]) -> None:
+        self._last_lines = list(lines)
         song, out = self._job_args
         st = self.refresh_status()
         ff, al = st.items["ffmpeg"].path, st.items["aligner"].path
@@ -783,8 +798,7 @@ def _setup_logging() -> None:
 
 def run_gui() -> int:
     _setup_logging()
-    os.environ.setdefault("HF_HUB_OFFLINE", "1")  # after setup the app never needs the network
-    os.environ.setdefault("TRANSFORMERS_OFFLINE", "1")
+    os.environ.setdefault("TQDM_DISABLE", "1")  # no progress bars in the log file (there is no console)
     enable_hidpi()
     try:
         root = tk.Tk()

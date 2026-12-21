@@ -27,6 +27,9 @@ def _fix_streams() -> None:
 def main(argv: list[str] | None = None) -> int:
     args = sys.argv[1:] if argv is None else argv
     _fix_streams()
+    # models are loaded from the app folder; after setup nothing here needs the network
+    os.environ.setdefault("HF_HUB_OFFLINE", "1")
+    os.environ.setdefault("TRANSFORMERS_OFFLINE", "1")
     headless_flags = ("--song", "--lyrics", "--out", "--setup-only", "--check-only", "-h", "--help")
     if any(a.split("=")[0] in headless_flags for a in args):
         from kugiri.app.headless import main as headless_main
