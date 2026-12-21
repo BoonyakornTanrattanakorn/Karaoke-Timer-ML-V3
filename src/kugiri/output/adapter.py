@@ -8,6 +8,7 @@ as one clear error here instead of breaking the import of the writer:
 * ``kugiri.refine.features``: ``load_audio``, ``log_mel``, ``SR`` (5 ms log-mel of the decoded audio)
 * ``kugiri.refine.dataset``: ``build_song(..., has_ref=False)``
 * ``kugiri.refine.infer``: ``load_model``, ``ck_gap_hint``, ``refine_song``, ``apply_to_result``
+* ``kugiri.joint``: the same step done by the joint text + audio model, chosen by the ``kind`` of the model file
 
 What is NOT available without touching ``refine/``: a single function "lines + Stage A result + emission +
 audio -> refined times". ``refine.infer.refine_run`` only works on dataset songs (reference ``.ass``,
@@ -71,10 +72,26 @@ def run_stage_a(wav: str | Path, lines: list[Line], *, device: str | None = None
     from kugiri.align import nextfire
 
     emitter = emitter or nextfire.NextFireEmitter(device)
+    if hasattr(emitter, "keep_layers"):  # spares the joint boundary model a second run of the speech model
+        from kugiri.joint.ssl import LAYERS
+
+        emitter.keep_layers = LAYERS
     res, emission = nextfire.align_song(wav, lines, emitter, mode="robust", kid=kid, audio_source="mix")
     if res.uses_reference_times:  # cannot happen in robust mode; guard the "never use reference times" rule
         raise RuntimeError("Stage A used reference times")
     return StageAOutput(res, emission, int(getattr(emitter, "blank", 0)), emitter)
+
+
+def load_refiner(path: str | Path, device: str):
+    """-> (model, checkpoint) of either kind of Stage B file: the 5 ms window refiner or the joint model."""
+    import torch
+
+    ck = torch.load(path, map_location="cpu", weights_only=True)
+    if ck.get("kind") == "joint":
+        from kugiri.joint.infer import load_model
+    else:
+        from kugiri.refine.infer import load_model
+    return load_model(path, device)
 
 
 def refine_hypotheses(
@@ -104,9 +121,17 @@ def refine_hypotheses(
         raise RefineUnavailable(f"cannot import the refiner: {type(e).__name__}: {e}") from e
     device = device or ("cuda" if torch.cuda.is_available() else "cpu")
     try:
-        model, ck = loaded if loaded else I.load_model(model_path, device)
+        model, ck = loaded if loaded else load_refiner(model_path, device)
     except Exception as e:
         raise RefineUnavailable(f"cannot load {model_path}: {type(e).__name__}: {e}") from e
+    if ck.get("kind") == "joint":
+        from kugiri.align.nextfire import load_audio_16k
+        from kugiri.joint import infer as J
+        from kugiri.joint.ssl import song_features
+
+        mel = F.log_mel(F.load_audio(wav, F.SR))
+        hidden = song_features(stage_a.emitter, load_audio_16k(wav), ck["pca"]) if ck["cfg"]["n_ssl"] else None
+        return J.refine(model, ck, lines, res, emission, mel, hidden, device)
     sources = tuple(ck.get("sources", ("mix",)))
     if sources != ("mix",):
         raise RefineUnavailable(f"{model_path} needs audio sources {sources}; only the full mix is available here")

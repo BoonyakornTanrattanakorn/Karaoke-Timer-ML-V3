@@ -163,6 +163,8 @@ class NextFireEmitter:
         self._processor = None
         self.vocab: dict[str, int] = {}
         self.blank = 0
+        self.keep_layers: tuple[int, ...] = ()  # hidden states to hold on to (see joint.ssl); one caller at a time
+        self.kept: tuple[int, list] | None = None  # (samples of the audio, the layers) of the last call
 
     def _load(self) -> None:
         if self._model is not None:
@@ -216,7 +218,10 @@ class NextFireEmitter:
         import torch
 
         with torch.inference_mode():
-            logits = self._model(**{k: v.to(self.device) for k, v in inputs.items()}).logits.float()
+            out = self._model(**{k: v.to(self.device) for k, v in inputs.items()}, output_hidden_states=bool(self.keep_layers))
+            if self.keep_layers:
+                self.kept = (inputs["input_values"].shape[-1], [out.hidden_states[i][0] for i in self.keep_layers])
+            logits = out.logits.float()
             return torch.nn.functional.log_softmax(logits, dim=-1)[0].float().cpu().numpy()
 
 

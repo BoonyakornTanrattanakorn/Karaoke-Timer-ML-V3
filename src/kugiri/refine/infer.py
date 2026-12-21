@@ -197,7 +197,7 @@ def load_model(path: str | Path, device: str):
 
     from kugiri.refine.model import Ensemble
 
-    ck = torch.load(path, map_location=device, weights_only=False)
+    ck = torch.load(path, map_location=device, weights_only=True)
     states = ck.get("members") or [ck["state"]]  # a seed ensemble keeps one state dict per member
     members = []
     for st in states:
