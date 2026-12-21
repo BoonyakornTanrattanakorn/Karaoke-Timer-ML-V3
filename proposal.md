@@ -179,6 +179,14 @@ condition and the KM kana/kanji karas.
 8. Data lives on `E:\kugiri` (`./data` is a junction to it). No bandwidth cap; 4 connections.
 9. **T2 ceiling** (1,195 independent human-vs-human pairs): onset MAE 40 ms, P95 120 ms,
    hit@50/100/200 = 80.0 / 93.5 / 98.2%.
+10. **Pilot (200 songs, 25 held-out test songs): coarse-to-fine works, go to full data.** Onset
+    hit@50/100/200: Stage A (NextFire) 73.0 / 88.8 / 95.4%, + constant bias 74.8 / 89.1 / 95.3%,
+    + Stage B 82.2 / 91.3 / 95.6%. MAE 104 / 103 / 95 ms. Stage B does not fix Stage A errors
+    over 200 ms or line ends (MAE 220 -> 216 ms). It sees the KM gap syllables, a hint that plain
+    lyrics lack; to be measured without them.
+11. Off-vocal versions (1,376) are excluded everywhere.
+12. Separated vocals helped neither stage in the pilot (5 songs for Stage A, val only for Stage B),
+    so the full catalogue is not separated for now.
 
 ## 7. Compute budget
 

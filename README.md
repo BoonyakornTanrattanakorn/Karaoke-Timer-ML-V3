@@ -39,6 +39,19 @@ uv run python -m kugiri.data.separate --status
 #    --save-instrumental also writes data/instrumental/<kid>.flac (off by default, ~17 MB per song)
 #    --autocast fp16 on CUDA (faster / less VRAM, unvalidated)
 
+# Stage A baseline run (writes hypotheses + emissions to data/runs/<name>/; ~1 h for 200 songs)
+uv run python -m kugiri.eval.run --run-name pilot_global_mix --audio-source mix --mode global --save-emissions
+
+# Stage B pilot: 5 ms boundary refiner on top of that run (see src/kugiri/refine/)
+# (quiet fans: prefix with `uv run python scripts/cool.py --duty 0.6 --`)
+uv run python -m kugiri.refine.train --run-name pilot_global_mix --out data/refine/pilot_v0
+uv run python -m kugiri.refine.infer --run-name pilot_global_mix --out-run pilot_refined_mix \
+    --model data/refine/pilot_v0/model.pt --split test,val,train
+uv run python -m kugiri.refine.infer --run-name pilot_global_mix --out-run pilot_bias_mix \
+    --method bias --bias data/refine/pilot_v0/bias.json --split test,val,train
+uv run python -m kugiri.refine.report --runs pilot_global_mix pilot_bias_mix pilot_refined_mix \
+    --labels "Stage A" "Stage A + bias" "Stage B" --splits test,val,train --out data/runs/pilot_refined_mix/summary.md
+
 # Surveys
 uv run python scripts/ass_survey.py
 uv run python scripts/mora_survey.py
@@ -56,6 +69,7 @@ uv run python scripts/mora_survey.py
 | `src/kugiri/data/separate.py` | Batch vocal separation (audio-separator, MelBand-RoFormer) |
 | `src/kugiri/data/mp4audio.py` | Fetch only an MP4's audio track via HTTP Range |
 | `src/kugiri/eval/metrics.py` | Boundary metrics (T1/T2/T3 from proposal §1a) |
+| `src/kugiri/refine/` | Stage B: 5 ms log-mel features, window dataset, CNN refiner, train / infer / report CLIs |
 
 ## Licence
 

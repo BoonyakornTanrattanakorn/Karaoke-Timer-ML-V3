@@ -1,0 +1,121 @@
+"""5 ms log-mel features for Stage B, cached per song as float16 ``.npy``.
+
+Two mel views of the mono audio resampled to 24 kHz (hop 120 samples = exactly 5 ms; frame ``j``
+is centred at ``j * 5`` ms):
+
+* n_fft 512 (21 ms window) -> sharp onsets / bursts,
+* n_fft 1024 (43 ms window) -> harmonic stacks / vowel vs noise,
+
+64 mel bands each, 30 Hz .. 11.5 kHz, so the array is ``[T, 128]``. Values are loudness-normalised
+per song (``(ln power - p99.5) / 8 + 1``, clipped to ``>= -2``) so quiet and loud songs look alike.
+
+    uv run python -m kugiri.refine.features --kids-file data/manifest/pilot_kids.txt [--source mix|vocals]
+"""
+
+from __future__ import annotations
+
+import argparse
+import sys
+from pathlib import Path
+
+import numpy as np
+
+from kugiri.config import AUDIO_DIR, DATA_DIR, MANIFEST_DIR, VOCALS_DIR
+
+SR = 24000
+HOP = 120
+HOP_MS = 5
+VIEWS = ((512, 64), (1024, 64))  # (n_fft, n_mels)
+N_FEAT = sum(m for _, m in VIEWS)
+FEATS_DIR = DATA_DIR / "refine" / "feats"
+TAG = "v1"  # bump when the feature definition changes
+
+
+def feat_path(kid: str, source: str = "mix", feats_dir: Path = FEATS_DIR) -> Path:
+    return Path(feats_dir) / TAG / source / f"{kid}.npy"
+
+
+def log_mel(wav: np.ndarray, sr: int = SR) -> np.ndarray:
+    """mono float32 ``wav`` at ``sr`` (= SR) -> ``[T, N_FEAT]`` float32, T = len // HOP + 1."""
+    import torch
+    import torchaudio
+
+    x = torch.from_numpy(np.ascontiguousarray(wav, dtype=np.float32))
+    outs = []
+    for n_fft, n_mels in VIEWS:
+        mel = torchaudio.transforms.MelSpectrogram(
+            sample_rate=sr, n_fft=n_fft, win_length=n_fft, hop_length=HOP, f_min=30.0, f_max=11500.0,
+            n_mels=n_mels, power=2.0, center=True, pad_mode="reflect", norm=None, mel_scale="htk",
+        )
+        outs.append(torch.log(mel(x) + 1e-8).T)  # [T, n_mels]
+    f = torch.cat(outs, dim=1).numpy()
+    if f.size:
+        f = (f - np.percentile(f, 99.5)) / 8.0 + 1.0
+    return np.maximum(f, -2.0).astype(np.float32)
+
+
+def load_audio(path: str | Path, sr: int = SR) -> np.ndarray:
+    import soundfile as sf
+    import torch
+    from torchaudio.functional import resample
+
+    data, in_sr = sf.read(str(path), dtype="float32", always_2d=True)
+    mono = torch.from_numpy(data.mean(axis=1))
+    if in_sr != sr:
+        mono = resample(mono, in_sr, sr)
+    return mono.numpy().astype(np.float32)
+
+
+def build_features(audio_path: str | Path, out: str | Path, *, force: bool = False) -> Path:
+    out = Path(out)
+    if out.exists() and not force:
+        return out
+    out.parent.mkdir(parents=True, exist_ok=True)
+    f = log_mel(load_audio(audio_path)).astype(np.float16)
+    tmp = out.with_suffix(".tmp.npy")
+    np.save(tmp, f)
+    tmp.replace(out)
+    return out
+
+
+def source_audio(kid: str, source: str, audio_dir: Path = AUDIO_DIR, vocals_dir: Path = VOCALS_DIR) -> Path:
+    return (vocals_dir if source == "vocals" else audio_dir) / f"{kid}.flac"
+
+
+def ensure_features(kid: str, source: str = "mix", *, feats_dir: Path = FEATS_DIR, audio_dir: Path = AUDIO_DIR,
+                    vocals_dir: Path = VOCALS_DIR) -> Path | None:
+    """Path of the cached features, built on demand; None if the audio does not exist."""
+    p = feat_path(kid, source, feats_dir)
+    if p.exists():
+        return p
+    a = source_audio(kid, source, audio_dir, vocals_dir)
+    if not a.exists():
+        return None
+    return build_features(a, p)
+
+
+def main(argv: list[str] | None = None) -> int:
+    from kugiri.eval.run import read_kids
+
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--kids-file", type=Path, default=MANIFEST_DIR / "pilot_kids.txt")
+    ap.add_argument("--source", choices=("mix", "vocals"), default="mix")
+    ap.add_argument("--force", action="store_true")
+    a = ap.parse_args(argv)
+    kids = read_kids(a.kids_file)
+    n_ok = 0
+    for i, kid in enumerate(kids, 1):
+        src = source_audio(kid, a.source)
+        if not src.exists():
+            print(f"[{i}/{len(kids)}] {kid} no {a.source} audio, skipped", flush=True)
+            continue
+        build_features(src, feat_path(kid, a.source), force=a.force)
+        n_ok += 1
+        if i % 20 == 0:
+            print(f"[{i}/{len(kids)}] built", flush=True)
+    print(f"{n_ok}/{len(kids)} songs have {a.source} features")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
