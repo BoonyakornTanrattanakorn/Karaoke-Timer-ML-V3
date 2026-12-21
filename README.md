@@ -76,21 +76,25 @@ uv run python -m kugiri.output.time_song --audio song.flac --lyrics lyrics.txt -
 # Stage A run (writes hypotheses + emissions to data/runs/<name>/); --mode global is the plain baseline
 uv run python -m kugiri.eval.run --run-name pilot_global_v2 --audio-source mix --mode robust --save-emissions
 
-# Stage B: 5 ms boundary refiner on top of that run, 3 seeds merged into one model (see src/kugiri/refine/)
-# (repeat the first command with --seed 1 and 2, --out .../seed_1 and seed_2)
+# Stage B, current model (src/kugiri/joint/): reads 25 s of audio together with the lyrics.
+# 1. Hidden states of the Stage A model for the validation songs (about 270x real time on a 3070 Ti)
+uv run python -m kugiri.joint.ssl --kids-file val.txt
+# 2. Pack all training songs: about 8.5 MB per song. Two --out folders on two disks make reading faster. Resumable.
+uv run python -m kugiri.joint.pack --kids-file train.txt --out data/refine/pack/v1 /other/disk/pack/v1
+# 3. Train (one pass over 840 h takes about 26 min; --resume goes on after a stop)
+uv run python -m kugiri.joint.train --shards data/refine/pack/v1 /other/disk/pack/v1 --val-kids val.txt \
+    --ssl-dir data/refine/ssl/v1 --out data/refine/joint/v3 --steps 90000 --eval-every 5000 --resume
+# 4. Use it on a finished Stage A run, or write one small file (about 21 MB) for time_song and the app
+uv run python -m kugiri.joint.infer --run-name full_global_v2 --out-run joint_v3 --kids-file val.txt \
+    --model data/refine/joint/v3/model.pt
+uv run python -m kugiri.joint.infer --model data/refine/joint/v3/model.pt --export data/refine/joint_v3/model.pt
+
+# Stage B, older model (src/kugiri/refine/): a small network that looks at 1 s around each boundary on its own
+uv run python -m kugiri.refine.features --kids-file kids.txt --workers 4
 uv run python -m kugiri.refine.train --run-name pilot_global_v2 --half-ms 480 --epochs 25 --amp --seed 0 --out data/refine/pilot_v2/seed_0
-uv run python -m kugiri.refine.train --run-name pilot_global_v2 --half-ms 480 --out data/refine/pilot_v2 --merge \
-    data/refine/pilot_v2/seed_0/model.pt data/refine/pilot_v2/seed_1/model.pt data/refine/pilot_v2/seed_2/model.pt
-uv run python -m kugiri.refine.infer --run-name pilot_global_v2 --out-run pilot_refined_v2 \
-    --model data/refine/pilot_v2/model.pt --split test,val
+uv run python -m kugiri.refine.infer --run-name pilot_global_v2 --out-run pilot_refined_v2 --model data/refine/pilot_v2/model.pt
 uv run python -m kugiri.refine.report --runs pilot_global_v2 pilot_refined_v2 --labels "Stage A" "Stage B" \
     --splits test,val --compare-to 0 --extra-stats
-
-# Stage B on thousands of songs: features first, then streaming training (add --resume to continue a stopped run)
-uv run python -m kugiri.refine.features --kids-file data/manifest/full_run/feats_kids.txt --workers 4
-uv run python -m kugiri.refine.train --run-name full_global_v2 --splits-file data/manifest/train_splits.parquet \
-    --stream --workers 4 --half-ms 480 --amp --max-items-per-epoch 1000000 --exclude-kids drop.txt \
-    --meta-cache data/refine/full_v1/meta.pkl --seed 0 --out data/refine/full_v1/seed_0
 
 # Live progress bars for every running job: any log in data/manifest/full_run (read-only, --all shows finished ones)
 uv run --no-sync python -m kugiri.progress
@@ -112,7 +116,9 @@ uv run python scripts/mora_survey.py
 | `src/kugiri/data/separate.py` | Batch vocal separation (audio-separator, MelBand-RoFormer) |
 | `src/kugiri/data/mp4audio.py` | Fetch only an MP4's audio track via HTTP Range |
 | `src/kugiri/eval/metrics.py` | Boundary metrics (T1/T2/T3 from proposal §1a) |
-| `src/kugiri/refine/` | Stage B: 5 ms log-mel features, window dataset, CNN refiner, train / infer / report CLIs |
+| `src/kugiri/joint/` | Stage B: model that reads audio and lyrics together; hidden-state features, packing, train / infer CLIs |
+| `src/kugiri/refine/` | Older Stage B: 5 ms log-mel features, CNN on 1 s windows, train / infer / report CLIs |
+| `src/kugiri/app/` | Window for users: first-run downloads, lyrics clean-up, runs the pipeline |
 | `src/kugiri/align/` | Stage A: NextFire CTC alignment, robust mode, review flags |
 | `src/kugiri/output/` | Stage C: syllabifier, `.ass` writer, `time_song` command |
 

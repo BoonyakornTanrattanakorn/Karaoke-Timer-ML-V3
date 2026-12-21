@@ -2,8 +2,10 @@
 
     uv run python -m kugiri.joint.infer --run-name full_global_v2 --out-run val_joint --kids-file val.txt \\
         --model data/refine/joint/v3/model.pt
+    uv run python -m kugiri.joint.infer --model data/refine/joint/v3/model.pt --export data/refine/joint_v3/model.pt
 
-The CLI writes the run-directory layout of ``kugiri.eval.run`` so the same reports work on it.
+The first form writes the run-directory layout of ``kugiri.eval.run`` so the same reports work on it, the second
+one small file for ``time_song`` and the app.
 """
 
 from __future__ import annotations
@@ -165,14 +167,23 @@ def main(argv: list[str] | None = None) -> int:
     from kugiri.refine.infer import _lower_priority
 
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--run-name", required=True)
-    ap.add_argument("--out-run", required=True)
-    ap.add_argument("--kids-file", type=Path, required=True)
+    ap.add_argument("--run-name")
+    ap.add_argument("--out-run")
+    ap.add_argument("--kids-file", type=Path)
     ap.add_argument("--model", type=Path, required=True)
+    ap.add_argument("--export", type=Path, default=None, metavar="OUT", help="only write the model as one file for use")
+    ap.add_argument("--note", default="", help="text stored in the exported file")
     ap.add_argument("--passes", type=int, default=None)
     ap.add_argument("--runs-dir", type=Path, default=DATA_DIR / "runs")
     ap.add_argument("--device", default="cuda")
     a = ap.parse_args(argv)
+    if a.export:
+        a.export.parent.mkdir(parents=True, exist_ok=True)
+        export([a.model], a.export, note=a.note)
+        print(f"wrote {a.export}")
+        return 0
+    if not (a.run_name and a.out_run and a.kids_file):
+        ap.error("--run-name, --out-run and --kids-file are needed (or --export)")
     _lower_priority()
     print(format_table(refine_run(a.runs_dir / a.run_name, a.runs_dir / a.out_run, read_kids(a.kids_file), a.model, a.device, a.passes)))
     return 0
