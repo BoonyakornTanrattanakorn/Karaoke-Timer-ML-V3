@@ -409,8 +409,8 @@ were over 500 ms off on average, with a hint about 200 or 500 ms off (standard d
 - Closed on 22 Dec: the code is MIT, the model weights CC BY-NC-SA 4.0. They are published at `boonyakorn-tan/kugiri` on Hugging Face.
 - Closed on 22 Dec: the app uses the average of three checkpoints. It is about 3% better on songs it has never seen, at the
   same size and speed (see "Averaging the weights of three checkpoints").
-- Open: add a second try with separated vocals for doubtful songs to the app? It cuts the big mistakes but needs another large
-  download (see "Separated vocals for doubtful songs").
+- Closed on 22 Dec: the app has a second try with separated vocals for doubtful songs, as an option that is off at first because
+  it needs another large download (see "Separated vocals for doubtful songs").
 
 ---
 
@@ -492,11 +492,12 @@ was fixed before looking (`listen/fresh.py`, `fresh_cmp.py`):
 - Files: `E:\kugiri\refine\joint\v3_avg\model.pt`, and `data/refine/joint_v3_avg/model.pt` in the app's format. This is the
   app's model since 22 Dec (Hugging Face revision `bb8ea738`).
 
-### Separated vocals for doubtful songs: helps, not in the app
+### Separated vocals for doubtful songs: helps, an option in the app
 
 The 150 songs the averaged model doubts most (36 from `km_val`, 114 of the new songs; picked by the model's own doubt, not by
 their error). Stage A listened to the separated vocals (MelBand-RoFormer) as well, the joint model still to the full
-mix. Then the answer the model is surer of was kept (`listen/voc.py`, `voc2.py`). Change of the final start error in ms:
+mix. Then the answer the model is surer of was kept (`listen/voc.py`, `voc2.py`). This first
+test is too favourable: its "full mix only" row did not use the pause penalty the app uses (see below). Change of the final start error in ms:
 
 | Which answer | All 150: MAE | All 150: capped at 500 | `km_val` part, capped | New songs, capped | Over 500 ms off (points) |
 |---|---:|---:|---:|---:|---:|
@@ -510,8 +511,25 @@ mix. Then the answer the model is surer of was kept (`listen/voc.py`, `voc2.py`)
   songs the per-line choice still gains 22.7 ms, and 72 songs get better against 34 worse.
 - The per-line rule was picked after seeing several rules on these songs, so its figures are slightly favourable.
 - Always using the vocals is no clear gain. The choice by certainty is what makes it work.
-- Cost: about 0.08 s of separation per second of song on the graphics card, and one more large download. Only worth it for
-  songs with many doubtful lines.
+
+**In the app** (`src/kugiri/output/second_try.py`, setting "Try harder on difficult songs", `--try-harder`). Against the app's
+real first answer the gain is smaller but still clear (`listen/voc3.py`, `voc4.py`, the same 150 songs):
+
+| Which answer | MAE | Capped at 500 | Over 500 ms off (points) | Songs better / worse |
+|---|---:|---:|---:|---:|
+| First answer of the app | 203.2 | 59.1 | 4.45% | |
+| Surest of three, per line (mean doubt of the line) | -20.7 (-37.4 to -6.7) | -3.5 (-5.5 to -1.9) | -0.91 (-1.8 to -0.3) | 66 / 34 |
+| As built: worst doubt of the line, only lines doubted 5% or more | -20.7 (-40.5 to -2.3) | -3.1 (-5.1 to -1.5) | -0.78 (-1.7 to -0.2) | 63 / 38 |
+
+- It runs if at least 4.5% of the lines have a doubt over 30%, about a quarter of the songs. It changes 26% of the lines of those
+  songs. Songs with 15 to 30% doubtful lines gain most (capped -6.4 ms).
+- The rules were chosen on these same songs, so the figures are slightly favourable. About one song in four of the doubtful ones gets worse.
+- Changing the pause penalty alone, without the vocals, gives nothing.
+- Check of the finished code on 12 `km_val` songs: the same result as the test (MAE 70.4 to 60.0, test 60.2).
+- Cost on the RTX 3070 Ti: 5 s more for a 90 s song, 12 to 14 s for 280 s, 4.4 GB of graphics memory at most. On the processor one 11 s
+  piece took 44 s, so about four times the length of the song. Download 870 MB.
+- The separator is written in plain torch in `src/kugiri/output/vocals.py`, so the app needs no separation package. Its output is
+  the same as that of `audio-separator` except for the volume.
 
 ## Where the remaining error is (`v3` at step 15,000)
 

@@ -28,5 +28,11 @@
     "files": [
       {"name": "model.pt", "required": true, "url": "https://huggingface.co/boonyakorn-tan/kugiri/resolve/bb8ea73806156bbd2f8c6ba6ba6f8c997cd7837e/model.pt", "sha256": "cfb169ab1c245acdf6903513e84e36152cb630e527d5be363389ad5a01920528", "size": 20770655}
     ]
+  },
+  "vocals": {
+    "name": "MelBand-RoFormer by Kimberley Jensen",
+    "license": "MIT",
+    "local_path": "models/audio-separator/vocals_mel_band_roformer.ckpt",
+    "file": {"name": "MelBandRoformer.ckpt", "url": "https://huggingface.co/KimberleyJSN/melbandroformer/resolve/ac9b0614ab3cd7f77219e18ba494dfd93956c348/MelBandRoformer.ckpt", "sha256": "87201f4d31afb5bc79993230fc49446918425574db48c01c405e44f365c7559e", "size": 913106900}
   }
 }

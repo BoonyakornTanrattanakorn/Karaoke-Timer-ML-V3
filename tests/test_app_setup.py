@@ -231,6 +231,58 @@ def test_refiner_failure_does_not_block_the_app(tmp_path):
     assert PV.check_setup(home, m).ready
 
 
+# ------------------------------------------------------------------ the voice separator, only with "try harder"
+
+def test_packaged_manifest_pins_the_voice_separator():
+    v = MF.load_manifest().vocals
+    assert v and v.file.url.startswith("https://huggingface.co/") and len(v.file.sha256) == 64 and v.file.size > 5e8
+    assert len(v.file.url.split("/resolve/")[1].split("/")[0]) == 40
+    d = json.loads(MF.DEFAULT_PATH.read_text(encoding="utf-8"))
+    d["vocals"]["file"].pop("sha256")
+    with pytest.raises(MF.ManifestError):
+        MF.parse_manifest(d)
+    d.pop("vocals")
+    assert MF.parse_manifest(d).vocals is None
+
+
+def test_the_voice_separator_is_downloaded_only_when_wanted(tmp_path):
+    home, voc = tmp_path / "home", b"voc" * 3000
+    with serve(FILES | {"/v.ckpt": voc}) as srv:
+        m = fixture_manifest(srv, vocals=voc)
+        assert PV.run_setup(home, m, allow_http=True, data_dir=tmp_path).ok
+        st = PV.check_setup(home, m, data_dir=tmp_path)
+        assert "vocals" not in st.items and st.vocals is None and not any(p == "/v.ckpt" for p, *_ in srv.requests)
+        st = PV.check_setup(home, m, data_dir=tmp_path, vocals=True)
+        assert st.ready and st.vocals is None and st.download_bytes == len(voc)
+        assert PV.run_setup(home, m, allow_http=True, data_dir=tmp_path, vocals=True).ok
+    st = PV.check_setup(home, m, data_dir=tmp_path, vocals=True)
+    assert not st.missing and st.vocals.read_bytes() == voc
+    PV.clean_partial(home, m)
+    assert st.vocals.is_file()
+
+
+def test_a_copy_of_the_voice_separator_in_the_data_folder_is_used(tmp_path):
+    voc = b"voc" * 3000
+    with serve(FILES) as srv:
+        m = fixture_manifest(srv, vocals=voc)
+    p = tmp_path / "data" / "models" / "v.ckpt"
+    p.parent.mkdir(parents=True)
+    p.write_bytes(voc[:-1])  # not complete
+    assert PV.vocals_file(tmp_path / "home", m, tmp_path / "data") is None
+    p.write_bytes(voc)
+    st = PV.check_setup(tmp_path / "home", m, data_dir=tmp_path / "data", vocals=True)
+    assert st.vocals == p and "data folder" in st.items["vocals"].detail
+
+
+def test_a_failed_voice_separator_download_does_not_block_the_app(tmp_path):
+    with serve(FILES | {"/v.ckpt": b"wrong"}) as srv:
+        m = fixture_manifest(srv, vocals=b"voc" * 3000)
+        res = PV.run_setup(tmp_path / "home", m, allow_http=True, data_dir=tmp_path, vocals=True)
+    assert res.ok and set(res.errors) == {"vocals"}
+    st = PV.check_setup(tmp_path / "home", m, data_dir=tmp_path, vocals=True)
+    assert st.ready and st.vocals is None
+
+
 # ------------------------------------------------------------------ ffmpeg zip
 
 def _extract(tmp_path, members):

@@ -33,6 +33,9 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--out", type=Path, help="the .ass file to write")
     ap.add_argument("--device", choices=("auto", "gpu", "cpu"), default=None, help="default: from the settings file")
     ap.add_argument("--refiner", default=None, help="Stage B model.pt (default: automatic)")
+    ap.add_argument("--try-harder", action=argparse.BooleanOptionalAction, default=None,
+                    help="listen again to the voice alone if many lines are doubtful; needs one more download "
+                         "(870 MB) and more time (default: from the settings file)")
     ap.add_argument("--overwrite", action="store_true", help="replace --out if it exists")
     ap.add_argument("--setup-only", action="store_true", help="download what is missing and stop")
     ap.add_argument("--check-only", action="store_true", help="say what is missing (no download) and stop")
@@ -91,10 +94,11 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     settings = store.load_settings(home)
     explicit = RF.explicit_setting(settings.refiner_path, a.refiner)
+    harder = settings.try_harder if a.try_harder is None else a.try_harder
     pr = _Printer(verbose=a.verbose)
     cancel = threading.Event()
     try:
-        status = PV.check_setup(home, manifest, explicit)
+        status = PV.check_setup(home, manifest, explicit, vocals=harder)
         if a.check_only:
             for it in status.items.values():
                 print(f"{it.label}: {'ready' if it.ready else 'missing'} - {it.detail}")
@@ -102,12 +106,13 @@ def main(argv: list[str] | None = None) -> int:
             return 0 if status.ready else 2
         if status.missing:
             print(PV.summary_line(status), file=sys.stderr)
-            res = PV.run_setup(home, manifest, explicit_refiner=explicit, progress=pr.progress, cancel=cancel)
+            res = PV.run_setup(home, manifest, explicit_refiner=explicit, progress=pr.progress, cancel=cancel,
+                               vocals=harder)
             for key, err in res.errors.items():
                 print(f"error: {PV.LABELS[key]}: {err}", file=sys.stderr)
             if not res.ok:
                 return 2
-            status = PV.check_setup(home, manifest, explicit)
+            status = PV.check_setup(home, manifest, explicit, vocals=harder)
         if a.setup_only or not (a.song or a.lyrics or a.out):
             print("Setup is complete." if status.ready else "Setup is not complete.")
             return 0 if status.ready else 2
@@ -141,7 +146,8 @@ def main(argv: list[str] | None = None) -> int:
             print("error: ffmpeg or the aligner model is missing", file=sys.stderr)
             return 2
         job = Job(a.song, prepared.sung, a.out, ff, al, a.device or settings.device, status.refiner.path,
-                  status.refiner.note, props_from_args(a), km_rules=not a.no_km_rules, readings=sung_as)
+                  status.refiner.note, props_from_args(a), km_rules=not a.no_km_rules, readings=sung_as,
+                  vocals=status.vocals)
         result = Engine().run(job, post=pr.post, cancel=cancel)
     except Cancelled:
         print("cancelled", file=sys.stderr)

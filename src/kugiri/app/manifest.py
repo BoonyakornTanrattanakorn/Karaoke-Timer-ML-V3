@@ -82,11 +82,21 @@ class RefinerSpec:
 
 
 @dataclass(frozen=True)
+class VocalsSpec:
+    """The model that takes the singing out of a song: optional, only for "try harder" (kugiri.output.second_try)."""
+
+    name: str
+    file: FileSpec
+    local_path: str = ""  # below the repo's data folder, the last place to look
+
+
+@dataclass(frozen=True)
 class Manifest:
     aligner: AlignerSpec
     ffmpeg: FfmpegSpec
     refiner: RefinerSpec
     extra: dict[str, Any] = field(default_factory=dict)
+    vocals: VocalsSpec | None = None
 
 
 def _file(d: dict[str, Any], what: str, *, need_hash: bool) -> FileSpec:
@@ -133,7 +143,13 @@ def parse_manifest(data: dict[str, Any]) -> Manifest:
                               r.get("local_dir", ""))
         if refiner.model is None:
             raise ManifestError("refiner: model.pt must be listed")
-        return Manifest(aligner, ffmpeg, refiner, {"note": data.get("note", "")})
+        v = data.get("vocals")
+        vocals = None
+        if v is not None:
+            vocals = VocalsSpec(str(v["name"]), _file(v["file"], "vocals", need_hash=True), v.get("local_path", ""))
+            if not vocals.file.url or not vocals.file.size:
+                raise ManifestError("vocals: the file needs a url and a size")
+        return Manifest(aligner, ffmpeg, refiner, {"note": data.get("note", "")}, vocals)
     except (KeyError, TypeError, AttributeError) as e:
         raise ManifestError(f"models.json is incomplete or malformed ({type(e).__name__}: {e})") from e
 

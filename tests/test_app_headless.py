@@ -86,6 +86,26 @@ def test_explicit_refiner_option_is_used(ready):
     assert ready.calls[0].refiner == model
 
 
+def test_try_harder_comes_from_the_option_or_the_settings(ready, monkeypatch):
+    from dataclasses import replace
+
+    from kugiri.app import store
+
+    voc = b"voc"
+    m = replace(ready.m, vocals=make_manifest("http://127.0.0.1:1", {}, vocals=voc).vocals)
+    monkeypatch.setattr(H, "load_manifest", lambda: m)
+    p = PV.vocals_dir(ready.home, m) / m.vocals.file.name
+    p.parent.mkdir(parents=True)
+    p.write_bytes(voc)
+    run = ["--song", str(ready.song), "--lyrics", str(ready.lyr), "--out", str(ready.out), "--overwrite"]
+    for flags in ([], ["--try-harder"]):
+        assert H.main(run + flags) == 0
+    store.save_settings(store.Settings(try_harder=True), ready.home)
+    for flags in ([], ["--no-try-harder"]):
+        assert H.main(run + flags) == 0
+    assert [j.vocals for j in ready.calls] == [None, p, p, None]
+
+
 def test_engine_errors_give_exit_code_1_and_a_message(ready, monkeypatch, capsys):
     from kugiri.app.errors import UserError
 

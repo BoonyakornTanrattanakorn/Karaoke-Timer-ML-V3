@@ -2,7 +2,7 @@
 
 Three things are needed: ffmpeg (skipped when it is on PATH), the Stage A aligner model (Hugging Face files at a
 pinned revision, skipped when the same revision is already in the Hugging Face cache) and, when ``models.json``
-has a url for it, the Stage B refiner. Everything lands in the per-user app folder, each file written under a
+has a url for it, the Stage B refiner. A fourth, the voice separator, only if the user turned "try harder" on. Everything lands in the per-user app folder, each file written under a
 temporary name and renamed only when complete and verified. After this the app never needs the network.
 """
 
@@ -12,7 +12,7 @@ import os
 import sys
 import threading
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from kugiri.app import ffmpeg as FF
@@ -22,9 +22,9 @@ from kugiri.app.download import download_file
 from kugiri.app.errors import UserError
 from kugiri.app.manifest import FileSpec, Manifest
 
-ORDER = ("ffmpeg", "refiner", "aligner")  # small first: quick feedback, and the big one resumes alone
+ORDER = ("ffmpeg", "refiner", "aligner", "vocals")  # small first: quick feedback, and the big one resumes alone
 LABELS = {"ffmpeg": "ffmpeg (reads your song)", "aligner": "Listening model (finds where words are sung)",
-          "refiner": "Fine-timing model"}
+          "refiner": "Fine-timing model", "vocals": "Voice separator (for difficult songs)"}
 Progress = Callable[[str, int, int], None]  # item key, bytes done, bytes total (all files of the item)
 
 
@@ -67,6 +67,25 @@ def aligner_ready_dir(home: Path, m: Manifest) -> Path | None:
     return hf_cache_aligner(m)
 
 
+def vocals_dir(home: Path, m: Manifest) -> Path:
+    assert m.vocals and m.vocals.file.sha256
+    return home / "models" / "vocals" / m.vocals.file.sha256[:16]
+
+
+def vocals_file(home: Path, m: Manifest, data_dir: Path | None = None) -> Path | None:
+    """The voice separator: the downloaded copy, or the one in the project's data folder."""
+    if m.vocals is None:
+        return None
+    if data_dir is None:
+        from kugiri.config import DATA_DIR
+
+        data_dir = DATA_DIR
+    places = [vocals_dir(home, m) / m.vocals.file.name]
+    if m.vocals.local_path:
+        places.append(data_dir / m.vocals.local_path)
+    return next((p for p in places if _complete(p.parent, (replace(m.vocals.file, name=p.name),))), None)
+
+
 # --------------------------------------------------------------------------------------
 # Status
 # --------------------------------------------------------------------------------------
@@ -94,6 +113,11 @@ class SetupStatus:
         return all(i.ready for i in self.items.values() if i.required)
 
     @property
+    def vocals(self) -> Path | None:
+        """The voice separator, if it is wanted and there."""
+        return self.items["vocals"].path if "vocals" in self.items else None
+
+    @property
     def missing(self) -> list[ItemStatus]:
         return [i for i in self.items.values() if not i.ready and i.can_download]
 
@@ -102,8 +126,10 @@ class SetupStatus:
         return sum(i.download_bytes for i in self.missing)
 
 
-def check_setup(home: Path, m: Manifest, explicit_refiner: str = "", data_dir: Path | None = None) -> SetupStatus:
-    """What is there and what must be downloaded. Looks at files only: no network, no model loading."""
+def check_setup(home: Path, m: Manifest, explicit_refiner: str = "", data_dir: Path | None = None,
+                vocals: bool = False) -> SetupStatus:
+    """What is there and what must be downloaded. Looks at files only: no network, no model loading. ``vocals``: the
+    user wants "try harder", so the voice separator is one of the items."""
     st = SetupStatus()
     ff = FF.find_ffmpeg(home, m.ffmpeg)
     if ff is not None:
@@ -134,6 +160,13 @@ def check_setup(home: Path, m: Manifest, explicit_refiner: str = "", data_dir: P
     else:
         st.items["refiner"] = ItemStatus("refiner", LABELS["refiner"], False, False, 0, False,
                                          "Not available yet (timing uses the first stage only)")
+    if vocals and m.vocals is not None:
+        vf = vocals_file(home, m, data_dir)
+        st.items["vocals"] = ItemStatus("vocals", LABELS["vocals"], vf is not None, False,
+                                        0 if vf else m.vocals.file.size or 0, True,
+                                        "Not downloaded yet" if vf is None
+                                        else "Downloaded" if vf.parent == vocals_dir(home, m)
+                                        else "Using the copy in the project's data folder", vf)
     return st
 
 
@@ -189,14 +222,14 @@ class SetupResult:
 
 def run_setup(home: Path, m: Manifest, *, explicit_refiner: str = "", progress: Progress | None = None,
               cancel: threading.Event | None = None, session=None, allow_http: bool = False,
-              data_dir: Path | None = None, only: tuple[str, ...] | None = None) -> SetupResult:
+              data_dir: Path | None = None, only: tuple[str, ...] | None = None, vocals: bool = False) -> SetupResult:
     """Download whatever is missing. Raises :class:`Cancelled`; other problems are collected in the result
     (stopping at the first failure of a required item, since the others would fail the same way)."""
     res = SetupResult()
-    st = check_setup(home, m, explicit_refiner, data_dir)
+    st = check_setup(home, m, explicit_refiner, data_dir, vocals)
     for key in ORDER:
-        item = st.items[key]
-        if item.ready or not item.can_download or (only and key not in only):
+        item = st.items.get(key)
+        if item is None or item.ready or not item.can_download or (only and key not in only):
             continue
         try:
             if key == "ffmpeg":
@@ -209,6 +242,9 @@ def run_setup(home: Path, m: Manifest, *, explicit_refiner: str = "", progress: 
             elif key == "aligner":
                 folder = aligner_dir(home, m)
                 _fetch_files(folder, list(m.aligner.files), key, progress, cancel, session, allow_http)
+            elif key == "vocals":
+                assert m.vocals
+                _fetch_files(vocals_dir(home, m), [m.vocals.file], key, progress, cancel, session, allow_http)
             else:
                 folder = RF.refiner_dir(home, m.refiner)
                 files = [f for f in m.refiner.files if f.downloadable]
@@ -233,6 +269,8 @@ def clean_partial(home: Path, m: Manifest, keys: tuple[str, ...] = ORDER) -> Non
         folders.append(aligner_dir(home, m))
     if "refiner" in keys:
         folders.append(RF.refiner_dir(home, m.refiner))
+    if "vocals" in keys and m.vocals is not None:
+        folders.append(vocals_dir(home, m))
     if "ffmpeg" in keys:
         folders.append(FF.tools_dir(home) / "_download")
         folders.append(FF.tools_dir(home) / f"_extract-{m.ffmpeg.version}")

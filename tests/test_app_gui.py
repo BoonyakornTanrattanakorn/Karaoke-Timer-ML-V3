@@ -531,3 +531,50 @@ def test_the_guidelines_checkbox_is_remembered_and_passed_to_the_job(app, monkey
     app._readings = {"BED": "beddo"}
     app._launch(["ki mi"])
     assert seen["job"].km_rules is False and seen["job"].readings == {"BED": "beddo"}
+
+
+def test_try_harder_asks_for_its_download_and_can_be_skipped(app, monkeypatch):
+    from dataclasses import replace
+
+    started = []
+    app.manifest = replace(app.manifest, vocals=make_manifest("http://127.0.0.1:1", {}, vocals=b"voc").vocals)
+    monkeypatch.setattr("kugiri.config.DATA_DIR", app.tmp / "nodata")
+    monkeypatch.setattr(app, "begin", lambda clean=False: started.append(app.settings.try_harder))
+
+    def use(change):
+        def wait(dlg):
+            assert dlg.harder_check.cget("text") == "Try harder on difficult songs"
+            if change:
+                dlg.harder_check.invoke()
+            dlg.destroy()
+        monkeypatch.setattr(app.root, "wait_window", wait)
+        app.edit_settings()
+
+    app.root.deiconify()
+    try:
+        app.refresh_status()
+        app._setup_item_view()
+        assert not app.setup_rows["vocals"]["bar"].grid_info()
+        use(False)
+        assert started == []
+        use(True)
+        assert started == [True] and store.load_settings(app.home).try_harder is True
+        app.refresh_status()
+        app._setup_item_view()
+        assert app.setup_rows["vocals"]["bar"].grid_info() and app.status.vocals is None
+        app._skip_optional()  # the download failed: go on without it, and do not ask again
+        assert app.harder_var.get() is False and store.load_settings(app.home).try_harder is False
+        assert "vocals" not in app.status.items
+    finally:
+        app.root.withdraw()
+
+
+def test_no_try_harder_option_without_a_separator_in_the_manifest(app, monkeypatch):
+    seen = []
+    monkeypatch.setattr(app.root, "wait_window", lambda dlg: (seen.append(dlg.harder_check), dlg.destroy()))
+    app.root.deiconify()
+    try:
+        app.edit_settings()
+    finally:
+        app.root.withdraw()
+    assert seen == [None]

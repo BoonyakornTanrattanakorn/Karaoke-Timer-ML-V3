@@ -184,18 +184,21 @@ def time_song(
     km_rules: bool = True,
     write_options: WriteOptions | None = None,
     readings: dict[str, str] | None = None,
+    vocals_model: str | Path | None = None,
 ) -> TimedSong:
     """Lyrics lines + audio file -> :class:`TimedSong`. ``refine_model=None`` skips Stage B.
 
-    ``log(text)`` gets one line per step. ``progress(stage, fraction)`` (``stage`` is ``"stage_a"`` or ``"stage_b"``,
-    ``fraction`` 0..1) reports how much of the model's work is done, where that is known (Stage A: the share of the
+    ``log(text)`` gets one line per step. ``progress(stage, fraction)`` (``stage`` is ``"stage_a"``, ``"stage_b"`` or
+    ``"second_try"``, ``fraction`` 0..1) reports how much of the model's work is done, where that is known (Stage A: the share of the
     audio the speech model has covered; Stage B: the share of its batches). It changes no result.
 
     ``km_rules``: ``out_lines`` follow the Karaoke Mugen guide (pauses inside lines, lines split at long pauses,
     CHECK on syllables without length) and English words are cut into syllables; write them with the writer's defaults, or with ``KM_OFF`` if False.
     ``write_options`` are the options the file will be written with, if not the defaults.
     ``readings``: words that are shown in English but sung the Japanese way, ``{"BED": "beddo"}``: they are timed by
-    what is sung."""
+    what is sung.
+    ``vocals_model``: the file of the separator (:mod:`kugiri.output.vocals`). With it, a song with many doubtful lines
+    is listened to once more without the instruments (:mod:`kugiri.output.second_try`; needs the joint model)."""
     from kugiri.output import adapter
 
     t0 = time.perf_counter()
@@ -234,6 +237,20 @@ def time_song(
             except Exception as e:  # never lose the song because of the refiner
                 notes.append(f"Stage B failed ({type(e).__name__}: {e}); Stage A times kept")
             tm["stage_b_s"] = time.perf_counter() - t
+        if vocals_model is not None and refined and getattr(sa, "mel", None) is not None:
+            from kugiri.output import second_try as ST
+
+            if ST.worth_it(final):
+                t = time.perf_counter()
+                on_c = (lambda f: progress("second_try", f)) if progress else None
+                log(f"{ST.doubted_share(final):.0%} of the lines are doubtful: listening again to the voice alone")
+                try:
+                    final, sa, changed = ST.try_harder(wav, lines, sa, final, vocals_model, refine_model, device=device,
+                                                       loaded=refine_loaded, progress=on_c)
+                    log(f"second try: {changed} of {len(units)} lines changed")
+                except Exception as e:  # the first answer is still good
+                    notes.append(f"Second try failed ({type(e).__name__}: {e}); the first answer was kept")
+                tm["second_try_s"] = time.perf_counter() - t
     all_check = "CHECK stage A failed" if res_a.failed else "CHECK song mismatch" if res_a.song_failed else ""
     layout = Layout(check_conf, all_check, km_rules, write_options)
     whole = layout.lyric_lines(units, lines, final, refined)
@@ -252,6 +269,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--out", required=True, type=Path)
     ap.add_argument("--refine-model", type=Path, default=DEFAULT_REFINE_MODEL, help="Stage B model.pt")
     ap.add_argument("--no-refine", action="store_true", help="Stage A only")
+    ap.add_argument("--vocals-model", type=Path, default=None,
+                    help="MelBandRoformer.ckpt: listen again to the voice alone if many lines are doubtful")
     ap.add_argument("--device", default=None, help="cpu | cuda (default: cuda if available)")
     ap.add_argument("--ffmpeg", type=Path, default=None)
     ap.add_argument("--check-conf", type=float, default=None,
@@ -281,7 +300,7 @@ def main(argv: list[str] | None = None) -> int:
                        **(KM_OFF if a.no_km_rules else {}))
     song = time_song(a.audio, read_lyrics(a.lyrics), refine_model=None if a.no_refine else a.refine_model,
                      device=a.device, ffmpeg=a.ffmpeg, syllabify=syl_kw, check_conf=a.check_conf,
-                     km_rules=not a.no_km_rules, write_options=opt)
+                     km_rules=not a.no_km_rules, write_options=opt, vocals_model=a.vocals_model)
     opt.notes = [f"stage B: {'refined' if song.refined else 'not applied'}"] + song.notes
     write_ass(a.out, song.out_lines, opt)
     n_check = sum(1 for ln in song.out_lines if ln.check)

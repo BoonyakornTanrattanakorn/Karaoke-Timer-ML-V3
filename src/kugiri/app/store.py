@@ -6,6 +6,7 @@
     tools/ffmpeg/<version>/ffmpeg.exe
     models/aligner/<revision>/...        (Hugging Face files of the Stage A model)
     models/refiner/<sha256 prefix>/...   (Stage B)
+    models/vocals/<sha256 prefix>/...    (voice separator, only with "try harder")
     settings.json
     kugiri-app.log
 """
@@ -43,6 +44,7 @@ class Settings:
     last_dir: str = ""  # where the file dialogs start
     show_details: bool = False  # the log panel of the window
     km_rules: bool = True  # follow the Karaoke Mugen guidelines (spelling of the lyrics, layout of the file)
+    try_harder: bool = False  # doubtful songs: listen again to the voice alone (one more download)
     # script properties of the .ass file that are remembered (the title is not: it follows the song)
     original_script: str = ""
     original_translation: str = ""

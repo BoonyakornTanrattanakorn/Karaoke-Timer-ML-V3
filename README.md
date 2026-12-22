@@ -66,10 +66,16 @@ Kugiri then times only those lines again, in a few seconds on a graphics card, a
 they can only get worse. If you changed the file in Aegisub in the meantime, Kugiri asks before it replaces it. The list is there until you
 time another song or close the window.
 
+**Difficult songs.** Loud instruments are the most common reason for lines that end up in the wrong place. Turn on "Try harder on
+difficult songs" in "Settings…" (or use `--try-harder`): if Kugiri is unsure about many lines (about one song in four), it takes
+the instruments out, listens again to the voice alone, and gives each doubtful line the time it is surest of. It needs one more
+download (870 MB) and 5 to 15 seconds more for such a song on a graphics card; without one, about four times the length of the
+song. It is off at first. It repairs some lines, not all: lines still marked CHECK need a look.
+
 **Your files** are in `%LOCALAPPDATA%\Kugiri` (set `KUGIRI_APP_HOME` to use another folder; delete the folder to remove
 everything it downloaded). If something goes wrong the window says what, and details are in `kugiri-app.log` there.
 
-Without a window (for testing): `python -m kugiri.app --song S --lyrics L --out O.ass [--device cpu] [--verbose]
+Without a window (for testing): `python -m kugiri.app --song S --lyrics L --out O.ass [--device cpu] [--try-harder] [--verbose]
 [--title T] [--timing-by NAME] [--original-script ...] [--synch-point ...] [--updated-by ...] [--update-details ...]`;
 `--verbose` prints the same details as "Show details".
 For developers: `uv sync` still gives the full environment below; the app uses the `app` extra.
@@ -164,10 +170,12 @@ uv run python scripts/mora_survey.py
 | `src/kugiri/refine/` | Older Stage B: 5 ms log-mel features, CNN on 1 s windows, train / infer / report CLIs |
 | `src/kugiri/app/` | Window for users: first-run downloads, lyrics clean-up, runs the pipeline; `guidelines.py` holds the spelling rules, `dropping.py` decides what dropped files do |
 | `src/kugiri/align/` | Stage A: NextFire CTC alignment, robust mode, review flags |
-| `src/kugiri/output/` | Stage C: syllabifier (English cuts from `km_words.tsv`), `.ass` writer (karaoke comments + the fx lines a player shows), `time_song` command |
+| `src/kugiri/output/` | Stage C: syllabifier (English cuts from `km_words.tsv`), `.ass` writer (karaoke comments + the fx lines a player shows), `time_song` command; `vocals.py` + `second_try.py`: listen again to the voice alone |
 
 ## Licence
 
-Code: MIT ([LICENSE](LICENSE)). Model weights: CC BY-NC-SA 4.0, at [boonyakorn-tan/kugiri](https://huggingface.co/boonyakorn-tan/kugiri). The Karaoke Mugen database is ODbL and its
+Code: MIT ([LICENSE](LICENSE)). Model weights: CC BY-NC-SA 4.0, at [boonyakorn-tan/kugiri](https://huggingface.co/boonyakorn-tan/kugiri). The voice separator is
+[Kimberley Jensen's MelBand-RoFormer](https://huggingface.co/KimberleyJSN/melbandroformer) (MIT); `src/kugiri/output/vocals.py` follows
+the MIT code of [lucidrains/BS-RoFormer](https://github.com/lucidrains/BS-RoFormer). The Karaoke Mugen database is ODbL and its
 lyrics/timing CC BY-SA 4.0; media and raw karas are never redistributed.
 `src/kugiri/output/km_words.tsv` (counts and usual cuts of single words, no lyrics) is derived from those lyrics and is CC BY-SA 4.0 too, © the Karaoke Mugen contributors.

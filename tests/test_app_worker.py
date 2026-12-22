@@ -284,6 +284,27 @@ def test_progress_moves_the_bar_with_real_fractions_only(env):
     assert [m["index"] for m in msgs if m.kind == "stage"] == [1, 2, 3, 4, 5]  # no flipping back and forth
 
 
+def test_trying_harder_is_a_step_of_its_own_and_the_bar_never_goes_back(env):
+    assert sum(W.HARDER_WEIGHTS) == pytest.approx(1.0) and len(W.HARDER_WEIGHTS) == len(W.HARDER_STAGES) == 6
+    env.job.vocals = env.tmp / "v.ckpt"
+    first = [("stage_a", 0.5), ("stage_a", 1.0), ("stage_b", 0.5), ("stage_b", 1.0)]
+    for steps, stages in ((first + [("second_try", f) for f in (0.0, 0.6, 1.0)], [1, 2, 3, 4, 5, 6]), (first, [1, 2, 3, 4, 6])):
+        env.use(fake_time_song(steps=steps))
+        _, msgs = run_all(W.Engine(), env.job)
+        assert msgs[-1].kind == "done"
+        shown = [m for m in msgs if m.kind == "stage"]
+        assert [m["index"] for m in shown] == stages and all(m["total"] == 6 for m in shown)
+        assert shown[-1]["text"] == W.STAGES[-1]
+        vals = [m["value"] for m in msgs if m.kind in ("bar", "stage")]
+        assert vals == sorted(vals) and vals[-1] == 1.0
+
+
+def test_a_failed_second_try_is_explained(env):
+    env.use(fake_time_song(notes=["Second try failed (OutOfMemoryError: CUDA); the first answer was kept"]))
+    _, msgs = run_all(W.Engine(), env.job)
+    assert any(n.startswith("The second try with the voice alone did not work") for n in msgs[-1]["result"].notes)
+
+
 def test_cancel_is_honoured_inside_the_progress_callback(env):
     env.use(fake_time_song(steps=[("stage_b", 0.5)]))
     eng = W.Engine()

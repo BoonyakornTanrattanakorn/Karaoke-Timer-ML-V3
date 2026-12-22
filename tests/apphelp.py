@@ -112,10 +112,10 @@ def serve(files: dict[str, bytes], **behaviour):
 
 
 def make_manifest(base: str, aligner_files: dict[str, bytes], ffmpeg_zip: bytes | None = None,
-                  refiner_files: dict[str, bytes] | None = None, *, local_dir: str = "refine/t"):
+                  refiner_files: dict[str, bytes] | None = None, *, local_dir: str = "refine/t", vocals: bytes | None = None):
     """A Manifest whose urls point at the local test server (callers pass allow_http=True). The refiner has
-    urls only if ``refiner_files`` is given."""
-    from kugiri.app.manifest import AlignerSpec, FfmpegSpec, FileSpec, Manifest, RefinerSpec
+    urls only if ``refiner_files`` is given, and there is a voice separator only if ``vocals`` is."""
+    from kugiri.app.manifest import AlignerSpec, FfmpegSpec, FileSpec, Manifest, RefinerSpec, VocalsSpec
 
     af = tuple(FileSpec(n, f"{base}/aligner/{n}", sha(b), len(b)) for n, b in aligner_files.items())
     z = ffmpeg_zip if ffmpeg_zip is not None else b"zip"
@@ -124,7 +124,8 @@ def make_manifest(base: str, aligner_files: dict[str, bytes], ffmpeg_zip: bytes 
         rf = tuple(FileSpec(n, f"{base}/refiner/{n}", sha(b), len(b), n == "model.pt") for n, b in refiner_files.items())
     else:
         rf = (FileSpec("model.pt"),)
-    return Manifest(AlignerSpec("x/y", "0123456789abcdef0123456789abcdef01234567", af), ff, RefinerSpec("t", rf, local_dir))
+    v = None if vocals is None else VocalsSpec("v", FileSpec("v.ckpt", f"{base}/v.ckpt", sha(vocals), len(vocals)), "models/v.ckpt")
+    return Manifest(AlignerSpec("x/y", "0123456789abcdef0123456789abcdef01234567", af), ff, RefinerSpec("t", rf, local_dir), vocals=v)
 
 
 def write_manifest(path: Path, data: dict) -> Path:

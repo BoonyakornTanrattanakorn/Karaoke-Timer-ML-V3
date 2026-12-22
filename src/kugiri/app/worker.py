@@ -36,13 +36,16 @@ STAGES = ("Starting up", "Reading the song", "Listening to the song", "Working o
 # The shares are a choice, set from the time the steps took for a 3.8 minute song on a GPU (1.4 / 0.2 / 5.3 / 1.2 s;
 # the processor spends most of its time in the listening step, which is also where the model is loaded on a cold start).
 STAGE_WEIGHTS = (0.08, 0.02, 0.60, 0.28, 0.02)
+# With "try harder" there is one more step, which only doubtful songs need: the bar jumps over it for the others.
+HARDER_STAGES = (*STAGES[:4], "Trying harder: listening to the voice alone", STAGES[4])
+HARDER_WEIGHTS = (0.04, 0.01, 0.30, 0.13, 0.50, 0.02)
 GPU_WORDS = ("cuda", "out of memory", "cublas", "cudnn", "no kernel image", "nvidia", "device-side assert", "hip error")
 
 
-def stage_value(stage: int, fraction: float = 0.0) -> float:
+def stage_value(stage: int, fraction: float = 0.0, weights: tuple[float, ...] = STAGE_WEIGHTS) -> float:
     """Where the bar stands (0..1) at ``fraction`` of step ``stage`` (0-based)."""
     f = min(1.0, max(0.0, fraction))
-    return min(1.0, sum(STAGE_WEIGHTS[:stage]) + STAGE_WEIGHTS[stage] * f)
+    return min(1.0, sum(weights[:stage]) + weights[stage] * f)
 
 
 @dataclass
@@ -176,6 +179,7 @@ class Job:
     props: ScriptProps = field(default_factory=ScriptProps)  # script properties of the file (title "" = song name)
     km_rules: bool = True  # lay the file out by the Karaoke Mugen guide: timed pauses, kf, split lines
     readings: dict[str, str] = field(default_factory=dict)  # shown word -> as it is sung: {"BED": "beddo"}
+    vocals: Path | None = None  # the voice separator: doubtful songs get a second try (kugiri.output.second_try)
 
 
 @dataclass
@@ -444,20 +448,22 @@ class Engine:
         t0 = time.perf_counter()
         check_job(job)
         notes: list[str] = []
-        total = len(STAGES)
+        stages, weights = (HARDER_STAGES, HARDER_WEIGHTS) if job.vocals else (STAGES, STAGE_WEIGHTS)
+        total, saving = len(stages), len(stages) - 1
         current, began = [-1], [t0]
 
         def log(text: str, level: str = "info", verbose: bool = False, step: bool = False) -> None:
             post(Msg("log", {"text": str(text), "level": level, "t": time.time(), "verbose": verbose, "step": step}))
 
         def stage(i: int) -> None:
-            if i != current[0]:
+            if i > current[0]:  # never back: the second try listens again
                 now = time.perf_counter()
                 if current[0] >= 0:
-                    log(f"{STAGES[current[0]]}: {now - began[0]:.1f} s", verbose=True)
+                    log(f"{stages[current[0]]}: {now - began[0]:.1f} s", verbose=True)
                 current[0], began[0] = i, now
-                log(f"Step {i + 1} of {total}: {STAGES[i]}", verbose=True, step=True)
-                post(Msg("stage", {"index": i + 1, "total": total, "text": STAGES[i], "value": stage_value(i)}))
+                log(f"Step {i + 1} of {total}: {stages[i]}", verbose=True, step=True)
+                post(Msg("stage", {"index": i + 1, "total": total, "text": stages[i],
+                                   "value": stage_value(i, 0.0, weights)}))
 
         def progress(which: str, fraction: float) -> None:
             """Real progress of the models, from time_song: bar position and the pause point for Cancel."""
@@ -467,8 +473,8 @@ class Engine:
                 stage(3)
                 fraction = 0.0
             else:
-                stage(2 if which == "stage_a" else 3)
-            post(Msg("bar", {"value": stage_value(current[0], fraction), "stage": current[0] + 1, "fraction": fraction}))
+                stage({"stage_a": 2, "second_try": 4}.get(which, 3))
+            post(Msg("bar", {"value": stage_value(current[0], fraction, weights), "stage": current[0] + 1, "fraction": fraction}))
 
         log(f"Song: {job.song}", verbose=True)
         log(f"Lyrics: {len(job.lyrics)} lines; file will be saved as {job.out}", verbose=True)
@@ -495,6 +501,8 @@ class Engine:
         elif job.refiner_note:
             notes.append(job.refiner_note)
         log(f"Fine-timing model: {refine_path}" if refine_path is not None else "Fine-timing model: none", verbose=True)
+        if job.vocals:
+            log(f"Voice separator (for doubtful songs): {job.vocals}", verbose=True)
         stage(1)
         tap = _Tap(emitter, stage, cancel)
         from kugiri.output.time_song import time_song
@@ -505,7 +513,7 @@ class Engine:
         try:
             song = time_song(job.song, list(job.lyrics), refine_model=refine_path, device=device,
                              ffmpeg=job.ffmpeg, emitter=tap, refine_loaded=loaded, log=song_log, progress=progress,
-                             km_rules=job.km_rules, readings=job.readings)
+                             km_rules=job.km_rules, readings=job.readings, vocals_model=job.vocals)
         except Cancelled:
             raise
         except FileNotFoundError as e:
@@ -517,7 +525,7 @@ class Engine:
         except ValueError as e:
             raise UserError("The lyrics contain nothing that can be sung.", "lyrics", str(e)) from e
         stage(3)
-        post(Msg("bar", {"value": stage_value(3, 1.0), "stage": 4, "fraction": 1.0}))
+        post(Msg("bar", {"value": stage_value(current[0], 1.0, weights), "stage": current[0] + 1, "fraction": 1.0}))
         a = song.stage_a
         if a.failed:
             err = str(a.error or "")
@@ -530,14 +538,16 @@ class Engine:
             if n.startswith("Stage B"):
                 n = ("Fine timing could not run" + (" (the graphics card ran out of memory)" if is_gpu_problem(n) else "")
                      + "; the first stage's timing was used. " + n)
+            elif n.startswith("Second try"):
+                n = "The second try with the voice alone did not work, so the first answer was used. " + n
             notes.append(n)
         if cancel.is_set():
             raise Cancelled()
-        stage(4)
+        stage(saving)
         n_check = self._write(job, song, log)
         log(f"{len(song.out_lines)} lines, {n_check} marked CHECK; saved {job.out}", verbose=True)
-        post(Msg("bar", {"value": 1.0, "stage": 5, "fraction": 1.0}))
-        log(f"{STAGES[4]}: {time.perf_counter() - began[0]:.1f} s; everything took {time.perf_counter() - t0:.1f} s",
+        post(Msg("bar", {"value": 1.0, "stage": total, "fraction": 1.0}))
+        log(f"{stages[saving]}: {time.perf_counter() - began[0]:.1f} s; everything took {time.perf_counter() - t0:.1f} s",
             verbose=True)
         mismatch = bool(getattr(a, "song_failed", False))
         if mismatch:

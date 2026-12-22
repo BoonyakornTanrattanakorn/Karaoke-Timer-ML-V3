@@ -597,7 +597,8 @@ class SettingsDialog(tk.Toplevel):
     Edits the window's own variables."""
 
     def __init__(self, parent: tk.Misc, device_var: tk.StringVar, refiner_var: tk.StringVar, bg: str, px=lambda n: n,
-                 on_device=None, on_choose=None, on_auto=None, km_var: tk.BooleanVar | None = None, on_km=None):
+                 on_device=None, on_choose=None, on_auto=None, km_var: tk.BooleanVar | None = None, on_km=None,
+                 harder_var: tk.BooleanVar | None = None, harder_text: str = ""):
         super().__init__(parent)
         self.title("Settings")
         self.transient(parent)
@@ -634,6 +635,12 @@ class SettingsDialog(tk.Toplevel):
             ttk.Label(body, text="English in capitals, particles as wo / he, pauses timed, long lines split at pauses.",
                       style="Muted.TLabel", wraplength=px(500), justify="left").grid(
                 row=5, column=1, columnspan=2, sticky="w", padx=px(10))
+        self.harder_check = None
+        if harder_var is not None:
+            self.harder_check = ttk.Checkbutton(body, text="Try harder on difficult songs", variable=harder_var)
+            self.harder_check.grid(row=6, column=1, columnspan=2, sticky="w", padx=px(10), pady=(px(8), 0))
+            ttk.Label(body, text=harder_text, style="Muted.TLabel", wraplength=px(500), justify="left").grid(
+                row=7, column=1, columnspan=2, sticky="w", padx=px(10))
         foot = ttk.Frame(self, padding=(px(16), px(4), px(16), px(12)))
         foot.pack(fill="x")
         ttk.Button(foot, text="Close", command=self.destroy, default="active").pack(side="right")
@@ -749,7 +756,7 @@ class KugiriApp:
         self.setup_intro = self._reg(ttk.Label(f, wraplength=self.px(760), justify="left"))
         self.setup_intro.grid(row=1, column=0, columnspan=3, sticky="w", pady=(self.px(6), self.px(14)))
         self.setup_rows: dict[str, dict[str, ttk.Widget]] = {}
-        for i, key in enumerate(("ffmpeg", "aligner", "refiner")):
+        for i, key in enumerate(("ffmpeg", "aligner", "refiner", "vocals")):
             r = 2 + i * 2
             name = ttk.Label(f, text=PV.LABELS[key], font=F(10, True))
             name.grid(row=r, column=0, sticky="w", pady=(self.px(6), 0))
@@ -765,7 +772,7 @@ class KugiriApp:
         self.btn_setup_cancel = ttk.Button(btns, text="Cancel", command=self.cancel)
         self.btn_setup_retry = ttk.Button(btns, text="Try again (continue download)", command=lambda: self.begin(False))
         self.btn_setup_clean = ttk.Button(btns, text="Start again from scratch", command=lambda: self.begin(True))
-        self.btn_setup_skip = ttk.Button(btns, text="Continue without the fine-timing model", command=self._skip_refiner)
+        self.btn_setup_skip = ttk.Button(btns, text="Continue without it", command=self._skip_optional)
         self.btn_setup_quit = ttk.Button(btns, text="Quit", command=self.on_close)
         for b in (self.btn_setup_cancel, self.btn_setup_retry, self.btn_setup_clean, self.btn_setup_skip, self.btn_setup_quit):
             b.bind("<Return>", lambda e: e.widget.invoke())
@@ -782,7 +789,11 @@ class KugiriApp:
     def _setup_item_view(self) -> None:
         assert self.status
         for key, row in self.setup_rows.items():
-            it = self.status.items[key]
+            it = self.status.items.get(key)
+            for w in row.values():  # the voice separator is only listed if it is wanted
+                w.grid() if it else w.grid_remove()
+            if it is None:
+                continue
             bar: ttk.Progressbar = row["bar"]  # type: ignore[assignment]
             state: ttk.Label = row["state"]  # type: ignore[assignment]
             if it.ready:
@@ -797,7 +808,7 @@ class KugiriApp:
 
     def refresh_status(self) -> PV.SetupStatus:
         explicit = RF.explicit_setting(self.settings.refiner_path)
-        self.status = PV.check_setup(self.home, self.manifest, explicit)
+        self.status = PV.check_setup(self.home, self.manifest, explicit, vocals=self.settings.try_harder)
         return self.status
 
     def begin(self, clean: bool = False) -> None:
@@ -818,11 +829,13 @@ class KugiriApp:
         self._setup_item_view()
         self._setup_buttons(self.btn_setup_cancel)
         explicit = RF.explicit_setting(self.settings.refiner_path)
+        harder = self.settings.try_harder
 
         def job(post, cancel):
             def prog(key: str, done: int, total: int) -> None:
                 post(Msg("progress", {"key": key, "done": done, "total": total}))
-            return PV.run_setup(self.home, self.manifest, explicit_refiner=explicit, progress=prog, cancel=cancel)
+            return PV.run_setup(self.home, self.manifest, explicit_refiner=explicit, progress=prog, cancel=cancel,
+                                vocals=harder)
 
         self.bg.start(job, name="kugiri-setup")
 
@@ -840,13 +853,19 @@ class KugiriApp:
         self._setup_item_view()
         msgs = [f"{PV.LABELS[k]}: {e}" for k, e in res.errors.items()]
         self.setup_error.configure(text="\n\n".join(msgs) or "Some downloads are still missing.")
-        if res.ok and st.ready:  # only the optional fine-timing model failed
-            self._setup_buttons(self.btn_setup_retry, self.btn_setup_clean, self.btn_setup_skip)
-        else:
-            self._setup_buttons(self.btn_setup_retry, self.btn_setup_clean, self.btn_setup_quit)
+        self._setup_stopped()
         self.mode = "setup"
 
-    def _skip_refiner(self) -> None:
+    def _setup_stopped(self) -> None:
+        """The buttons after a download that failed or was stopped: only optional things missing -> one can go on."""
+        assert self.status
+        self._setup_buttons(self.btn_setup_retry, self.btn_setup_clean,
+                            self.btn_setup_skip if self.status.ready else self.btn_setup_quit)
+
+    def _skip_optional(self) -> None:
+        if self.settings.try_harder and self.refresh_status().vocals is None:  # do not ask again at every start
+            self.harder_var.set(False)
+            self._remember()
         self.refresh_status()
         self._after_setup()
 
@@ -940,6 +959,7 @@ class KugiriApp:
         self.refiner_var = tk.StringVar(value=self.settings.refiner_path)
         self._readings: dict[str, str] = {}  # of the lyrics being timed: {"BED": "beddo"}
         self.km_var = tk.BooleanVar(value=self.settings.km_rules)
+        self.harder_var = tk.BooleanVar(value=self.settings.try_harder)
         self._drop_boxes = {"song": song_box, "lyrics": lyr_box, "output": out_box}
         # go
         go = ttk.Frame(f)
@@ -1003,7 +1023,7 @@ class KugiriApp:
         """The settings as the window shows them now (every field the window does not own stays as it was)."""
         props = {k: v.get().strip() for k, v in self.prop_vars.items() if k != "title"}  # the title is not remembered
         return replace(self.settings, device=self._device_key(), refiner_path=self.refiner_var.get().strip(),
-                       km_rules=self.km_var.get(), **props).normalised()
+                       km_rules=self.km_var.get(), try_harder=self.harder_var.get(), **props).normalised()
 
     def _save_settings(self, _e=None) -> None:
         self.settings = self._collect_settings()
@@ -1041,8 +1061,14 @@ class KugiriApp:
         self._remember()
 
     def edit_settings(self) -> None:
+        v = self.manifest.vocals
+        size = "" if v is None or PV.vocals_file(self.home, self.manifest) else (
+            f" Downloads {human_bytes(v.file.size or 0)} once, when you close this window.")
         dlg = SettingsDialog(self.root, self.device_var, self.refiner_var, self._page_bg(), self.px, self._save_settings,
-                             self.choose_refiner, self.reset_refiner, self.km_var, self._save_settings)
+                             self.choose_refiner, self.reset_refiner, self.km_var, self._save_settings,
+                             self.harder_var if v else None,
+                             "If Kugiri is unsure about many lines, it takes the instruments out and listens again to the "
+                             "voice alone. Takes a few seconds with a graphics card; without one, about four times the length of the song." + size)
         dlg.model_entry.bind("<FocusOut>", self._save_settings)
         self._top, self._dialog_msg, self._drop_boxes["model"] = dlg, dlg.msg, dlg.model_box
         if self.dnd:
@@ -1052,6 +1078,8 @@ class KugiriApp:
         self._top, self._dialog_msg = self.root, None
         self._drop_boxes.pop("model", None)
         self._save_settings()
+        if self.settings.try_harder and self.manifest.vocals and self.status and self.status.vocals is None:
+            self.begin()
 
     def choose_refiner(self) -> None:
         p = filedialog.askopenfilename(parent=self._top, title="Fine-timing model file",
@@ -1354,7 +1382,7 @@ class KugiriApp:
         device = self._retry_device or self.settings.device
         job = Job(song, lines, out, ff, al, device, st.refiner.path, st.refiner.note,
                   self.settings.script_props(self.title_var.get().strip()), km_rules=self.settings.km_rules,
-                  readings=self._readings)
+                  readings=self._readings, vocals=st.vocals)
         self.mode = "running"
         self.t_start = time.monotonic()
         self.bar.configure(value=0)
@@ -1520,7 +1548,7 @@ class KugiriApp:
                 self.refresh_status()
                 self._setup_item_view()
                 self.setup_error.configure(text="Download stopped. What was downloaded so far is kept.")
-                self._setup_buttons(self.btn_setup_retry, self.btn_setup_clean, self.btn_setup_quit)
+                self._setup_stopped()
             else:
                 self._finish_idle("Cancelled. Nothing was saved.")
 

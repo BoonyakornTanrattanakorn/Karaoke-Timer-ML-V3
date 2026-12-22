@@ -7,7 +7,7 @@ from kugiri.app import store
 
 
 def test_round_trip_keeps_every_field(tmp_path):
-    s = store.Settings("gpu", "m.pt", "D:/music", True, False, "a", "b", "c", "me, myself", "e", "f", "g")
+    s = store.Settings("gpu", "m.pt", "D:/music", True, False, True, "a", "b", "c", "me, myself", "e", "f", "g")
     store.save_settings(s, tmp_path)
     assert store.load_settings(tmp_path) == s
     data = json.loads(store.settings_path(tmp_path).read_text(encoding="utf-8"))
