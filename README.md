@@ -59,6 +59,12 @@ and the preview shows what was removed. (Some symbols count as letters, and the 
 - Not checked, please listen: background voices and duets (styles Choir / Duo), spoken parts, repeated vowels, and
   whether a word is sung with more or fewer syllables than written.
 
+**Fix lines.** When a song is done, **Fix lines…** lists the lines marked CHECK (or all of them). Pick a line that is timed
+wrong, press Play, and press Space when the line starts (or type the time, such as `1:23.4`). Half a second off is good enough.
+Kugiri then times only those lines again, in a few seconds on a graphics card, and saves the file. Leave lines that are right alone:
+they can only get worse. If you changed the file in Aegisub in the meantime, Kugiri asks before it replaces it. The list is there until you
+time another song or close the window.
+
 **Your files** are in `%LOCALAPPDATA%\Kugiri` (set `KUGIRI_APP_HOME` to use another folder; delete the folder to remove
 everything it downloaded). If something goes wrong the window says what, and details are in `kugiri-app.log` there.
 

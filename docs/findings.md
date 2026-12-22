@@ -4,7 +4,7 @@
 
 Kugiri times Japanese karaoke lyrics in three stages: **Stage A** (global aligner at 20 ms resolution) places every syllable, **Stage B** (boundary model) refines start and end times, and **Stage C** writes the Aegisub `.ass` file. Training uses 20,032 songs (840 h) from Karaoke Mugen with no song or related-version overlap across train, validation (`km_val`, 200 frozen songs, about 57,800 syllables), and test (`km_test`, 300 frozen songs, scored once at the end).
 
-**Where quality stands.** Replacing the per-boundary window Stage B model with a joint audio-and-lyrics model cut validation onset MAE from **53.3 ms** (`seed_0`, full run) to **44.4 ms** (`e1`, 1,483 songs, 2,500 steps) on the same Stage A times. The new Stage A rule for repeated lines brought `e1` to **40.8 ms**, and training on all songs brought it down to **35.8 ms** (`v3`, all 20,032 songs, step 15,000; training on to step 93,000 did not clearly improve it). For reference, two human timers disagree by **40.2 ms** onset MAE (and roughly **200 ms** on line ends). On 26 validation songs with an independent second human timing (median shift removed), `e1` was closer than the second human on all 26 songs (20.8 vs 33.0 ms); however, those songs are easier than average and human-vs-human error includes both people's noise, so this does not mean "better than human." **Final test:** on the 300 `km_test` songs, scored once, `v3` at step 15,000 is **47.7 ms** off against **74.4 ms** for the previous default `pilot_v2`. It is now the default (`data/refine/joint_v3/model.pt`, 19.8 MB).
+**Where quality stands.** Replacing the per-boundary window Stage B model with a joint audio-and-lyrics model cut validation onset MAE from **53.3 ms** (`seed_0`, full run) to **44.4 ms** (`e1`, 1,483 songs, 2,500 steps) on the same Stage A times. The new Stage A rule for repeated lines brought `e1` to **40.8 ms**, and training on all songs brought it down to **35.8 ms** (`v3`, all 20,032 songs, step 15,000; training on to step 93,000 did not clearly improve it, averaging the weights of three checkpoints gives **34.7 ms**). For reference, two human timers disagree by **40.2 ms** onset MAE (and roughly **200 ms** on line ends). On 26 validation songs with an independent second human timing (median shift removed), `e1` was closer than the second human on all 26 songs (20.8 vs 33.0 ms); however, those songs are easier than average and human-vs-human error includes both people's noise, so this does not mean "better than human." **Final test:** on the 300 `km_test` songs, scored once, `v3` at step 15,000 is **47.7 ms** off against **74.4 ms** for the previous default `pilot_v2`. It is now the default (`data/refine/joint_v3/model.pt`, 19.8 MB).
 
 **What made the difference.**
 - Moving from a 1 s local window around each Stage A time to a **joint model** reading 25.6 s of audio together with the lyrics, log-mel, Stage A letter probabilities, and compressed hidden states from the Stage A speech model, with no forced order between lines.
@@ -17,7 +17,8 @@ Kugiri times Japanese karaoke lyrics in three stages: **Stage A** (global aligne
 - Averaging overlapping chunks at inference (`v3@5000`: onset MAE 38.4 → 38.0 ms, but line end worsened 127.9 → 132.4 ms).
 - Ensembling `v3@5000` with `e1` (37.8 ms, 95% range −1.70 to +0.37 ms, within noise).
 - `torch.compile` (matched eager loss on one batch, but did not finish compiling a single batch shape in over 4 minutes; speed was never measured).
-- Vocal separation (helped neither stage in the pilot, so the full catalogue was not separated).
+- Vocal separation for every song (helped neither stage in the pilot, so the full catalogue was not separated). As a second
+  try on songs the model doubts it does help, see "Separated vocals for doubtful songs".
 - Adding a GTX 1070 Ti (unsupported by the CUDA 13 PyTorch build and lacks `bfloat16`).
 
 ---
@@ -395,15 +396,21 @@ were over 500 ms off on average, with a hint about 200 or 500 ms off (standard d
 - A hint that is half a second off is about as good as one that is 0.2 s off.
 - CHECK marks nearly all of these lines: 45 of 48 on `km_val`, 167 of 178 on `dev`.
 - Hints on lines that are already right do harm (`km_val` +1.7 to +5.9 ms), so only wrong lines should be hinted.
-- The gain on `km_val` is within chance. Not in the app.
+- Tried in the app on one real song (`fix_e2e.py`): six lines moved 6 s away and hinted 0 to 2.3 s off. Five came back to within
+  0.13 s of the first timing (line average). The sixth, a single "ta", had been wrong before and moved to where the hand-timed
+  file has it. No other line moved. One fix takes about 0.5 s on the graphics card.
+- The gain on `km_val` is within chance, but a line that is seconds off is a real nuisance. In the app as "Fix lines…" since 22 Dec
+  (`src/kugiri/output/retime.py`, `src/kugiri/app/fixlines.py`): the user picks the lines, so good lines are not touched.
 
 ---
 
 ## Open Decisions
 
 - Closed on 22 Dec: the code is MIT, the model weights CC BY-NC-SA 4.0. They are published at `boonyakorn-tan/kugiri` on Hugging Face.
-- Closed on 22 Dec: `v3` was trained to step 93,000 and is not clearly better, so the app keeps the model of step 15,000
-  unless the user decides otherwise (see "The full 93,000 steps").
+- Open: replace the app's model (step 15,000) with the average of three checkpoints? It is about 3% better on songs it has
+  never seen, at the same size and speed (see "Averaging the weights of three checkpoints"). The file is ready.
+- Open: add a second try with separated vocals for doubtful songs to the app? It cuts the big mistakes but needs another large
+  download (see "Separated vocals for doubtful songs").
 
 ---
 
@@ -447,9 +454,64 @@ Song by song against step 15,000 (`listen/vs.py`, `vs_best.py`; 95% range from r
 - The planned end is level with step 15,000. Median and line ends were best around steps 25,000 to 55,000 and then drifted
   back a little, which looks like mild overfitting.
 - Step 35,000 looks slightly better, but it was picked as the best of 16 later checkpoints on these same songs, so its
-  figures and ranges are too favourable. No unused songs were left to check it on: `dev` was trained on and `km_test` is kept closed.
+  figures and ranges are too favourable. On other songs (next section) it is not better than step 15,000.
 - More steps with the same model and data are not worth another run. Most of the big mistakes come from Stage A (next section).
 - Files: `model.pt` (step 93,000) and `model_best.pt` (step 35,000). Neither is in the app or on Hugging Face.
+
+### Averaging the weights of three checkpoints: a small, confirmed gain
+
+One model whose weights are the mean of steps 15,000, 35,000 and 93,000 (`listen/avg.py`, `avg2.py`). It has the same size and
+speed as a single model. On `km_val`, in ms:
+
+| Model | Start MAE | Change against step 15,000 | Capped at 500 | Line end MAE |
+|---|---:|---:|---:|---:|
+| Step 15,000 (in the app) | 35.8 | | 31.6 | 117.2 |
+| 15,000 + 35,000 + 93,000 | 34.7 | -1.1 (-2.1 to -0.1) | 30.9 | 111.2 |
+| 35,000 + 93,000 | 34.7 | | | |
+| 15,000 + 35,000 | 35.0 | | | |
+| 15,000 + 93,000 | 35.3 | | | |
+
+Several mixes were tried on `km_val`, so the winner was checked on songs no model had seen. These are 378 songs (110,781
+syllables) that were left out of training only because their hand timing is shifted as a whole by more than 60 ms. None is
+related to a training, validation or test song. Each song's middle error is taken out before scoring, and the comparison
+was fixed before looking (`listen/fresh.py`, `fresh_cmp.py`):
+
+| On the 378 new songs | Step 15,000 | Average of three | Change |
+|---|---:|---:|---:|
+| Start MAE | 118.9 | 115.2 | -3.6 (-5.9 to -1.8) |
+| Start, capped at 500 | 44.7 | 43.5 | -1.2 (-1.5 to -1.0) |
+| Within 50 ms (points) | | | +0.54 (+0.34 to +0.75) |
+| Over 500 ms off (points) | | | -0.08 (-0.14 to -0.03) |
+| Line end MAE | | | -2.2 (-8.1 to +3.7) |
+| Songs better / worse | | | 258 / 120 |
+
+- The errors are larger here than on `km_val` because these songs are harder and less well timed. Only the change matters.
+- On the same songs step 35,000 alone gains almost nothing (capped -0.2, -0.6 to +0.3) and step 93,000 alone a little
+  (-0.6, -1.1 to -0.0). The average beats both.
+- Adding older test models to the average gave nothing more.
+- Files: `E:\kugiri\refine\joint\v3_avg\model.pt`, and `data/refine/joint_v3_avg/model.pt` in the app's format. Neither is in the
+  app or on Hugging Face yet.
+
+### Separated vocals for doubtful songs: helps, not in the app
+
+The 150 songs the averaged model doubts most (36 from `km_val`, 114 of the new songs; picked by the model's own doubt, not by
+their error). Stage A listened to the separated vocals (MelBand-RoFormer) as well, the joint model still to the full
+mix. Then the answer the model is surer of was kept (`listen/voc.py`, `voc2.py`). Change of the final start error in ms:
+
+| Which answer | All 150: MAE | All 150: capped at 500 | `km_val` part, capped | New songs, capped | Over 500 ms off (points) |
+|---|---:|---:|---:|---:|---:|
+| Full mix only (as now) | 255.0 | 61.6 | 46.5 | 65.9 | 4.9% |
+| Always the vocals | -7.2 (-58.4 to +44.7) | -1.4 (-4.0 to +1.2) | | | -0.32 (-0.94 to +0.25) |
+| Surer of the two, per song | -40.0 (-81.2 to -3.4) | -2.8 (-5.2 to -0.7) | -1.2 (-2.6 to -0.1) | -3.3 (-6.2 to -0.4) | -0.59 (-1.14 to -0.08) |
+| Surest of mix, half and half, vocals, per line | -40.7 (-74.1 to -14.5) | -3.1 (-5.0 to -1.6) | -1.9 (-3.0 to -0.9) | -3.5 (-5.8 to -1.4) | -0.64 (-1.13 to -0.26) |
+| Perfect choice per song (cannot be reached) | -61.7 | -3.8 | -2.2 | -4.3 | -0.87 |
+
+- This is the first idea that reduces the big mistakes. The gain is not only a few songs: without the three best and three worst
+  songs the per-line choice still gains 22.7 ms, and 72 songs get better against 34 worse.
+- The per-line rule was picked after seeing several rules on these songs, so its figures are slightly favourable.
+- Always using the vocals is no clear gain. The choice by certainty is what makes it work.
+- Cost: about 0.08 s of separation per second of song on the graphics card, and one more large download. Only worth it for
+  songs with many doubtful lines.
 
 ## Where the remaining error is (`v3` at step 15,000)
 

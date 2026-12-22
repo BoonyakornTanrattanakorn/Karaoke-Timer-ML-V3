@@ -46,6 +46,24 @@ DEFAULT_CHECK_CONF = 0.45  # used only when the aligner gives no line flags
 
 
 @dataclass
+class Layout:
+    """How timed syllables become the lines of the file (the settings of one :func:`time_song` call)."""
+
+    check_conf: float | None = None
+    all_check: str = ""
+    km_rules: bool = True
+    options: WriteOptions | None = None
+
+    def lyric_lines(self, units: list[list[SY.Unit]], lines: list[Line], res: Any, refined: bool) -> list[OutLine]:
+        """One line per line of the lyrics, before long pauses split any."""
+        out = to_out_lines(lines, res, self.check_conf, self.all_check, model_ends=self.km_rules and refined)
+        return show_text(out, units) if len(out) == len(units) else out
+
+    def written(self, lyric_lines: list[OutLine]) -> list[OutLine]:
+        return km_lines(lyric_lines, self.options) if self.km_rules else lyric_lines
+
+
+@dataclass
 class TimedSong:
     units: list[list[SY.Unit]]
     lines: list[Line]  # text-only lines handed to the aligner (times are all 0)
@@ -56,6 +74,8 @@ class TimedSong:
     notes: list[str] = field(default_factory=list)
     seconds: dict[str, float] = field(default_factory=dict)
     splits: int = 0  # lines added by splitting at long pauses
+    layout: Layout = field(default_factory=Layout)
+    inputs: Any = None  # adapter.StageAOutput with the model's inputs, for timing lines again (kugiri.output.retime)
 
 
 def read_lyrics(path: str | Path) -> list[str]:
@@ -215,18 +235,14 @@ def time_song(
                 notes.append(f"Stage B failed ({type(e).__name__}: {e}); Stage A times kept")
             tm["stage_b_s"] = time.perf_counter() - t
     all_check = "CHECK stage A failed" if res_a.failed else "CHECK song mismatch" if res_a.song_failed else ""
-    out_lines = to_out_lines(lines, final, check_conf, all_check, model_ends=km_rules and refined)
-    if len(out_lines) == len(units):
-        out_lines = show_text(out_lines, units)
-    splits = 0
-    if km_rules:
-        n_before = len(out_lines)
-        out_lines = km_lines(out_lines, write_options)
-        splits = len(out_lines) - n_before
+    layout = Layout(check_conf, all_check, km_rules, write_options)
+    whole = layout.lyric_lines(units, lines, final, refined)
+    out_lines = layout.written(whole)
     tm["total_s"] = time.perf_counter() - t0
     for n in notes:
         log(f"WARNING: {n}")
-    return TimedSong(units, lines, res_a, final, out_lines, refined, notes, tm, splits)
+    keep = replace(sa, emitter=None) if refined and getattr(sa, "mel", None) is not None else None
+    return TimedSong(units, lines, res_a, final, out_lines, refined, notes, tm, len(out_lines) - len(whole), layout, keep)
 
 
 def main(argv: list[str] | None = None) -> int:

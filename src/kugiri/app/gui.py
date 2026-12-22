@@ -27,6 +27,7 @@ from kugiri.app import refiner as RF
 from kugiri.app import store
 from kugiri.app.download import human_bytes
 from kugiri.app.errors import UserError
+from kugiri.app.fixlines import FixDialog, Player
 from kugiri.app.manifest import Manifest, ManifestError, load_manifest
 from kugiri.app.worker import CHECK_SHORT, Background, Engine, Job, Msg, Result, log_line
 
@@ -1281,7 +1282,7 @@ class KugiriApp:
         self._finish_idle()
         self.bar.configure(value=1000)
         fine = "Fine timing used." if r.refined else "Fine timing not used (first stage only)."
-        self._set(self.msg, f"Done. {r.summary()} {fine}", "Good.TLabel")
+        self._set(self.msg, f"Done. {r.summary()} {'' if r.fixed else fine}".rstrip(), "Good.TLabel")
         px = self.px
         box = self.result_box
         self._reg(ttk.Label(box, text=f"Saved: {shorten(r.out)}", wraplength=px(780), justify="left")).grid(
@@ -1294,7 +1295,11 @@ class KugiriApp:
         b2.pack(side="left", padx=(px(8), 0))
         for b in (b1, b2):
             b.bind("<Return>", lambda e: e.widget.invoke())
-        self.btn_open, self.btn_folder = b1, b2
+        self.btn_open, self.btn_folder, self.btn_fix = b1, b2, None
+        if r.rows:
+            self.btn_fix = ttk.Button(bf, text="Fix lines…", command=self.fix_lines)
+            self.btn_fix.pack(side="left", padx=(px(8), 0))
+            self.btn_fix.bind("<Return>", lambda e: e.widget.invoke())
         row = 2
         if r.check:
             self._reg(ttk.Label(box, text=CHECK_SHORT, wraplength=px(780), justify="left", style="Muted.TLabel")).grid(
@@ -1305,6 +1310,45 @@ class KugiriApp:
                                 style="Bad.TLabel" if r.mismatch and "match" in n else "Warn.TLabel")).grid(
                 row=row, column=0, sticky="w", pady=(px(2), 0))
             row += 1
+
+    def ask_fixes(self, r: Result) -> dict[int, float] | None:
+        job = self.engine.last_job
+        player = Player(job.song, job.ffmpeg) if job is not None and Player.available() else None
+        dlg = FixDialog(self.root, r.rows, player, self.px)
+        self.root.wait_window(dlg)
+        gc.collect()
+        return dlg.result
+
+    def ask_edited(self, path: Path) -> bool | None:
+        """The file was changed in another program: True = replace it, False = write another file, None = stop."""
+        return messagebox.askyesnocancel(TITLE, (
+            f"{path.name} was changed after Kugiri saved it (in Aegisub, perhaps).\n\nYes: replace it. Those changes are lost.\n"
+            "No: keep it and save the new timing as another file.\nCancel: do nothing."), parent=self.root, icon="warning",
+            default="no")
+
+    def fix_lines(self) -> None:
+        """Time single lines again from the rough start times the user gives."""
+        r = self.result
+        if self.mode != "idle" or r is None or not r.rows:
+            return
+        hints = self.ask_fixes(r)
+        if not hints:
+            return
+        out = None
+        if self.engine.edited_since():
+            replace_it = self.ask_edited(r.out)
+            if replace_it is None:
+                return
+            if not replace_it:
+                out = next(p for n in range(2, 1000) if not (p := r.out.with_name(f"{r.out.stem} ({n}).ass")).exists())
+        self.mode = "running"
+        self._lock(True)
+        self.last_stage, self.pct = "", 0
+        self.t_start = time.monotonic()
+        self.bar.configure(value=0)
+        self._set(self.msg, "", "TLabel")
+        self._log(f"Timing {len(hints)} line{'s' if len(hints) != 1 else ''} again")
+        self.bg.start(self.engine.retime, hints, out, name="kugiri-fix")
 
     def _safe(self, fn, path: Path) -> None:
         try:
@@ -1362,6 +1406,7 @@ class KugiriApp:
             elif isinstance(res, LY.PreparedLyrics):
                 self._on_prepared(res)
             elif isinstance(res, Result):
+                self._clear_result()
                 self._show_result(res)
         elif k == "failed":
             self._on_failed(m["error"])

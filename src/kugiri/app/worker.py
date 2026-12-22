@@ -188,9 +188,12 @@ class Result:
     notes: list[str] = field(default_factory=list)  # plain-language things the user should know
     seconds: dict[str, float] = field(default_factory=dict)
     mismatch: bool = False
+    rows: list[Any] = field(default_factory=list)  # retime.LineRow per lyric line; empty: lines cannot be timed again
+    fixed: int = 0  # lines timed again from a rough start given by the user
 
     def summary(self) -> str:
-        parts = [f"Timed {self.lines} line{'s' if self.lines != 1 else ''}."]
+        parts = [f"Timed {self.fixed or self.lines} line{'s' if (self.fixed or self.lines) != 1 else ''}"
+                 f"{' again' if self.fixed else ''}."]
         if self.check:
             parts.append(f"{self.check} {'is' if self.check == 1 else 'are'} marked CHECK.")
         else:
@@ -293,6 +296,26 @@ class _Tap:
         return out
 
 
+@dataclass
+class _Last:
+    """The song that was timed last, for timing single lines again."""
+
+    job: Job
+    song: Any  # TimedSong
+    refiner: Path
+    device: str
+    notes: list[str]
+    saved: tuple[Path, tuple[int, int] | None]  # the file as Kugiri wrote it
+
+
+def _stamp(path: Path) -> tuple[int, int] | None:
+    try:
+        st = path.stat()
+        return st.st_mtime_ns, st.st_size
+    except OSError:
+        return None
+
+
 class Engine:
     """Loaded models, kept for the next song. One job at a time (the caller guarantees it)."""
 
@@ -301,6 +324,7 @@ class Engine:
         self._emitter_key: tuple | None = None
         self._refine: Any = None
         self._refine_key: tuple | None = None
+        self._last: _Last | None = None
 
     def drop_models(self) -> None:
         self._emitter = self._refine = None
@@ -339,7 +363,84 @@ class Engine:
         with capture_logs(post):
             return self._run(job, post, cancel)
 
+    @property
+    def last_job(self) -> Job | None:
+        return self._last.job if self._last is not None else None
+
+    def edited_since(self) -> bool:
+        """Somebody else (Aegisub) has changed the file since Kugiri wrote it."""
+        if self._last is None:
+            return False
+        path, stamp = self._last.saved
+        now = _stamp(path)
+        return now is not None and now != stamp
+
+    def retime(self, hints: dict[int, float], out: Path | None = None, *, post: Post, cancel: threading.Event) -> Result:
+        """Time single lines of the last song again. ``hints``: ``LineRow.line`` -> about when the line starts (ms);
+        ``out``: another file to write (default: the same one). If anything goes wrong the file stays as it was."""
+        with capture_logs(post):
+            return self._retime(hints, out, post, cancel)
+
+    def _retime(self, hints: dict[int, float], out: Path | None, post: Post, cancel: threading.Event) -> Result:
+        from kugiri.output.retime import format_time, line_rows, retime
+
+        last = self._last
+        if last is None:
+            raise UserError("There is no song to fix. Please time it first.", "retime")
+        t0 = time.perf_counter()
+
+        def log(text: str) -> None:
+            post(Msg("log", {"text": text, "level": "info", "t": time.time()}))
+
+        def progress(f: float) -> None:
+            if cancel.is_set():
+                raise Cancelled()
+            post(Msg("bar", {"value": 0.05 + 0.9 * f, "stage": 1, "fraction": f}))
+
+        post(Msg("stage", {"index": 1, "total": 2, "text": STAGES[3], "value": 0.05}))
+        before = {r.line: r for r in line_rows(last.song)}
+        try:
+            song = retime(last.song, hints, self._get_refiner(last.device, last.refiner), last.device, progress)
+        except Cancelled:
+            raise
+        except Exception as e:
+            raise UserError(f"The lines could not be timed again ({type(e).__name__}: {e}). The file was not changed.",
+                            "retime", traceback.format_exc()) from e
+        if cancel.is_set():
+            raise Cancelled()
+        after = {r.line: r for r in line_rows(song)}
+        for i, ms in sorted(hints.items()):
+            log(f"\"{after[i].text}\": started at {format_time(before[i].start_ms)}, you said about {format_time(ms)}, now "
+                f"{format_time(after[i].start_ms)}" + (" (still marked CHECK)" if after[i].check else ""))
+        post(Msg("stage", {"index": 2, "total": 2, "text": STAGES[4], "value": 0.95}))
+        job = replace(last.job, out=out) if out is not None else last.job
+        n_check = self._write(job, song, log)
+        self._last = replace(last, job=job, song=song, saved=(job.out, _stamp(job.out)))
+        post(Msg("bar", {"value": 1.0, "stage": 2, "fraction": 1.0}))
+        return Result(job.out, len(song.out_lines), n_check, song.refined, last.device, list(last.notes),
+                      {"all_s": time.perf_counter() - t0}, bool(getattr(song.stage_a, "song_failed", False)),
+                      list(after.values()), len(hints))
+
+    @staticmethod
+    def _write(job: Job, song: Any, log: Callable[..., None]) -> int:
+        """Save the file; -> the number of lines marked CHECK."""
+        from kugiri.output.ass_writer import KM_OFF, WriteOptions, write_ass
+
+        opt = WriteOptions(props=replace(job.props, title=job.props.title.strip() or job.song.stem),
+                           notes=[f"stage B: {'refined' if song.refined else 'not applied'}"] + list(song.notes),
+                           **({} if job.km_rules else KM_OFF))
+        try:
+            write_ass(job.out, song.out_lines, opt)
+        except OSError as e:
+            raise UserError(f"Could not save {job.out}: {e}", "output") from e
+        if job.km_rules:
+            done = guide_summary(song.out_lines, getattr(song, "splits", 0), opt)
+            if done:
+                log(done)
+        return sum(1 for ln in song.out_lines if ln.check)
+
     def _run(self, job: Job, post: Post, cancel: threading.Event) -> Result:
+        self._last = None
         t0 = time.perf_counter()
         check_job(job)
         notes: list[str] = []
@@ -433,20 +534,7 @@ class Engine:
         if cancel.is_set():
             raise Cancelled()
         stage(4)
-        from kugiri.output.ass_writer import KM_OFF, WriteOptions, write_ass
-
-        opt = WriteOptions(props=replace(job.props, title=job.props.title.strip() or job.song.stem),
-                           notes=[f"stage B: {'refined' if song.refined else 'not applied'}"] + list(song.notes),
-                           **({} if job.km_rules else KM_OFF))
-        try:
-            write_ass(job.out, song.out_lines, opt)
-        except OSError as e:
-            raise UserError(f"Could not save {job.out}: {e}", "output") from e
-        n_check = sum(1 for ln in song.out_lines if ln.check)
-        if job.km_rules:
-            done = guide_summary(song.out_lines, getattr(song, "splits", 0), opt)
-            if done:
-                log(done)
+        n_check = self._write(job, song, log)
         log(f"{len(song.out_lines)} lines, {n_check} marked CHECK; saved {job.out}", verbose=True)
         post(Msg("bar", {"value": 1.0, "stage": 5, "fraction": 1.0}))
         log(f"{STAGES[4]}: {time.perf_counter() - began[0]:.1f} s; everything took {time.perf_counter() - t0:.1f} s",
@@ -457,5 +545,11 @@ class Engine:
                          "Is it the right song and the right lyrics?")
         if not song.refined and not any("ine timing" in n or "fine-timing" in n for n in notes):
             notes.append("Fine timing was not applied, so the timing is less precise.")
+        rows: list[Any] = []
+        from kugiri.output.retime import can_retime, line_rows
+
+        if refine_path is not None and can_retime(song):
+            rows = line_rows(song)
+            self._last = _Last(job, song, refine_path, device, notes, (job.out, _stamp(job.out)))
         return Result(job.out, len(song.out_lines), n_check, song.refined, device, notes,
-                      {**song.seconds, "all_s": time.perf_counter() - t0}, mismatch)
+                      {**song.seconds, "all_s": time.perf_counter() - t0}, mismatch, rows)

@@ -65,6 +65,8 @@ class StageAOutput:
     emission: np.ndarray | None  # log-probs [T, V] or None if Stage A failed
     blank: int
     emitter: Any
+    mel: np.ndarray | None = None  # what the joint model looks at, kept by refine_hypotheses: with these a line
+    hidden: np.ndarray | None = None  # can be timed again without the audio (kugiri.output.retime)
 
 
 def run_stage_a(wav: str | Path, lines: list[Line], *, device: str | None = None, emitter: Any = None,
@@ -111,7 +113,8 @@ def refine_hypotheses(
 ) -> Any:
     """Stage B on in-memory inputs. Returns a new ``AlignResult`` (start/end refined, conf/flags kept).
     Raises :class:`RefineUnavailable` when it cannot run. ``progress(f)``: the share of the model's batches done
-    (joint model only; the older refiner reports nothing)."""
+    (joint model only; the older refiner reports nothing). The joint model's inputs are kept on ``stage_a``, and
+    ``wav`` is not read if they are there already."""
     res, emission = stage_a.result, stage_a.emission
     if res.failed or emission is None:
         raise RefineUnavailable(f"Stage A failed ({res.error}); nothing to refine")
@@ -133,9 +136,10 @@ def refine_hypotheses(
         from kugiri.joint import infer as J
         from kugiri.joint.ssl import song_features
 
-        mel = F.log_mel(F.load_audio(wav, F.SR))
-        hidden = song_features(stage_a.emitter, load_audio_16k(wav), ck["pca"]) if ck["cfg"]["n_ssl"] else None
-        return J.refine(model, ck, lines, res, emission, mel, hidden, device, progress=progress)
+        if stage_a.mel is None:
+            stage_a.mel = F.log_mel(F.load_audio(wav, F.SR))
+            stage_a.hidden = song_features(stage_a.emitter, load_audio_16k(wav), ck["pca"]) if ck["cfg"]["n_ssl"] else None
+        return J.refine(model, ck, lines, res, emission, stage_a.mel, stage_a.hidden, device, progress=progress)
     sources = tuple(ck.get("sources", ("mix",)))
     if sources != ("mix",):
         raise RefineUnavailable(f"{model_path} needs audio sources {sources}; only the full mix is available here")
