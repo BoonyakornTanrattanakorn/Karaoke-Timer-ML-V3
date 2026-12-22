@@ -319,6 +319,52 @@ it. Always choosing the best place would bring the baseline from 46.6 to about 3
 - Running the whole model again on its own answer: worse (+0.7, +0.5).
 - 20 of the 456 songs hold two thirds of the possible gain, mostly shouts ("WOW OH") and two singers at once.
 
+### Attacking the big mistakes at their source (Stage A, `E:\kugiri\analysis\listen`)
+
+Most of the large errors start in Stage A, so these tests change what the joint model is given. "Final" is the error after
+the joint model: `v3` on `km_val`, the 3,000-step baseline on `dev` (it never saw those songs). None is in the app.
+
+| Idea | Stage A alone (ms) | Final `km_val` (`v3`) | Final `dev` (baseline) | Verdict |
+|---|---|---:|---:|---|
+| As shipped | `km_val` 62.7, `dev` 71.9 | 35.8 | 51.9 | |
+| Count the speech model's word separator as silence | 57.9, 67.2 | 37.2 | 54.6 | worse |
+| Same, with half the penalty on pauses inside a line | 55.5, 68.5 | 36.7 | not kept | no gain |
+| A small letter network trained on songs, mixed with the old one (4,000 steps) | 54.8, 66.1 | 36.5 | 50.8 (change -16.8 to +9.3) | no gain |
+
+**A better Stage A does not give a better final result.** Up to 8 ms less error there disappeared after the joint model,
+which probably repairs the same mistakes itself.
+
+**Lines sung over each other.** Each line was taken out and placed freely between its neighbours. Over 8,000 training songs
+that makes 271,900 proposals, of which 1.6% help and 95% harm.
+
+- A trained judge gains 1.9 ms on Stage A in cross-validation (66.7 to 64.6; always choosing right would give 58.8).
+- Final result: +0.5 ms on `km_val` (-0.1 to +1.4), -6.5 on `dev` (-20.7 to +1.2). The `dev` gain is one song: without the
+  best and the worst song it is -0.3.
+- The joint model as judge (its certainty before and after each of 9,165 proposals) loses at every threshold. Both judges
+  together: 40.5 to 42.7 against 41.0 on `km_val`, 54.4 to 55.9 against 54.6 on `dev`.
+
+### Is a data bug behind the songs that are shifted as a whole?
+
+No. Over 7,961 training songs the shift against Stage A is -22 / -6.5 / +1 / +6 / +23 ms (5th, 25th, 50th, 75th, 95th
+percentile), and 2.7% are more than 40 ms off. Container format, upload year, timer and song year all have medians within
+5 ms of each other. Songs added in 2020 stand out: 7.5% are over 40 ms late, against about 1% in other years.
+
+### Which syllables are missed
+
+143,045 syllables, errors capped at 300 ms, average 30.1 ms (`v3` on `km_val`, the baseline on `dev`):
+
+| Kind | Share of syllables | Average error (ms) |
+|---|---:|---:|
+| English | 7.4% | 45.3 |
+| Starts with a stop (k, t, g, ...) | 34.7% | 25.2 |
+| Starts with a fricative (s, sh, h, ...) | 12.7% | 35.4 |
+| First in its line | 10.5% | 36.6 |
+| After a pause over 200 ms inside a line | 1.0% | 46.3 |
+| Repeats the vowel before it | 1.3% | 43.2 |
+| No letters (`~`) | 0.4% | 86.3 |
+
+No kind holds a large part of the error, and nearly all have a bias close to 0, so there is nothing to correct by a rule.
+
 ---
 
 ## Open Decisions
