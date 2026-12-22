@@ -238,11 +238,17 @@ def emit_chunked(
     wav: np.ndarray,
     chunk_s: float = 0.0,
     overlap_s: float = 4.0,
+    progress: Callable[[float], None] | None = None,
 ) -> np.ndarray:
     """Emissions of ``wav`` via ``fn``; ``chunk_s <= 0`` -> one pass (yohane). Otherwise windows of
-    ``chunk_s`` overlapping by ``overlap_s``; each frame comes from the window it is most central in."""
+    ``chunk_s`` overlapping by ``overlap_s``; each frame comes from the window it is most central in.
+    ``progress(f)``: called after each window with the share of the audio covered so far (once, with 1.0, for a
+    single pass); it changes nothing in the result."""
     if chunk_s <= 0 or len(wav) <= chunk_s * SAMPLE_RATE:
-        return fn(wav)
+        out = fn(wav)
+        if progress:
+            progress(1.0)
+        return out
     c = int(chunk_s * SAMPLE_RATE) // (2 * FRAME_SAMPLES) * (2 * FRAME_SAMPLES)
     o = int(overlap_s * SAMPLE_RATE) // (2 * FRAME_SAMPLES) * (2 * FRAME_SAMPLES)
     o = min(o, c // 2 // (2 * FRAME_SAMPLES) * (2 * FRAME_SAMPLES))
@@ -254,6 +260,8 @@ def emit_chunked(
         b = min(a + c, len(wav))
         em = fn(wav[a:b])
         last = b >= len(wav)
+        if progress:
+            progress(b / len(wav))
         pieces.append(em[(0 if a == 0 else half) : (em.shape[0] if last else c // FRAME_SAMPLES - half)])
         if last:
             break
@@ -478,6 +486,7 @@ def align_song(
     audio_source: str = "",
     emission_out: str | Path | None = None,
     device: str | None = None,
+    progress: Callable[[float], None] | None = None,
 ) -> tuple[AlignResult, np.ndarray | None]:
     """Align the KM syllables of ``lines`` to ``audio_path``. Never raises (see ``AlignResult.failed``).
 
@@ -485,6 +494,7 @@ def align_song(
     ``emitter`` defaults to :class:`NextFireEmitter(device)`; tests pass a fake with ``vocab``/``blank``.
     Returns ``(result, emission)``; ``emission`` is ``[T, V]`` log-probs at ~20 ms (None on failure).
     ``emission_out`` saves it as ``.npy`` (float32) plus ``<name>.vocab.json`` beside it.
+    ``progress(f)``: the share of the audio the speech model has covered (see :func:`emit_chunked`).
     """
     t0 = time.perf_counter()
     res = AlignResult(kid=kid, mode=mode, audio_source=audio_source, model=MODEL_ID,
@@ -503,14 +513,14 @@ def align_song(
 
             torch.cuda.reset_peak_memory_stats()
         try:
-            emission = emit_chunked(emitter, wav, eff_chunk)
+            emission = emit_chunked(emitter, wav, eff_chunk, progress=progress)
         except Exception as e:
             if not (cuda and eff_chunk <= 0 and "out of memory" in str(e).lower()):
                 raise
             logger.warning("CUDA OOM on the whole song; retrying in 60 s windows")
             torch.cuda.empty_cache()
             eff_chunk = 60.0
-            emission = emit_chunked(emitter, wav, eff_chunk)
+            emission = emit_chunked(emitter, wav, eff_chunk, progress=progress)
         res.chunk_s = eff_chunk
         if cuda:
             res.peak_vram_mb = torch.cuda.max_memory_allocated() / 2**20

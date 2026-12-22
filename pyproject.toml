@@ -29,6 +29,7 @@ app = [
     "transformers>=5,<6",
     "cutlet>=0.5,<1",  # kanji -> romaji (MIT; pulls fugashi, jaconv, mojimoji)
     "unidic-lite>=1.0.8,<2",  # dictionary for it (package MIT, UniDic data BSD-3-Clause)
+    "tkinterdnd2>=0.4,<1",  # drag and drop of files into the window (MIT, bundles tkdnd)
 ]
 
 [dependency-groups]

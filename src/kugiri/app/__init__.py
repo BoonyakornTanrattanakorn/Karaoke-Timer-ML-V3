@@ -12,4 +12,5 @@ The logic lives in plain modules that need neither a display nor the network to 
 * :mod:`~kugiri.app.provision`  first-run setup (check what is missing, download it)
 * :mod:`~kugiri.app.lyrics`     clean pasted lyrics and turn kanji into romaji
 * :mod:`~kugiri.app.worker`     the pipeline on a background thread, talking through a queue
+* :mod:`~kugiri.app.dropping`   what dropped files do (pure decisions; the window carries them out)
 """

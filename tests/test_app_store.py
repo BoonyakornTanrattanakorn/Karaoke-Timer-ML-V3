@@ -1,0 +1,50 @@
+"""Settings file: new fields, old files, damaged values, and the title that is never remembered."""
+
+import json
+from dataclasses import fields
+
+from kugiri.app import store
+
+
+def test_round_trip_keeps_every_field(tmp_path):
+    s = store.Settings("gpu", "m.pt", "D:/music", True, "a", "b", "c", "me, myself", "e", "f", "g")
+    store.save_settings(s, tmp_path)
+    assert store.load_settings(tmp_path) == s
+    data = json.loads(store.settings_path(tmp_path).read_text(encoding="utf-8"))
+    assert "title" not in data and data["timing_by"] == "me, myself" and data["show_details"] is True
+
+
+def test_an_old_settings_file_without_the_new_keys_loads(tmp_path):
+    store.settings_path(tmp_path).write_text(json.dumps({"device": "cpu", "refiner_path": "x.pt", "last_dir": "E:/"}),
+                                             encoding="utf-8")
+    s = store.load_settings(tmp_path)
+    assert (s.device, s.refiner_path, s.last_dir) == ("cpu", "x.pt", "E:/")
+    assert s.show_details is False and s.timing_by == "" and s.original_script == ""  # nothing is made up
+
+
+def test_unknown_and_bad_values_do_not_crash(tmp_path):
+    p = store.settings_path(tmp_path)
+    p.write_text(json.dumps({"device": "quantum", "show_details": "yes", "timing_by": 5, "synch_point": None,
+                             "updated_by": ["x"], "future_key": 1, "last_dir": "ok"}), encoding="utf-8")
+    s = store.load_settings(tmp_path)
+    assert s.device == "auto" and s.show_details is False and s.timing_by == "" and s.updated_by == ""
+    assert s.last_dir == "ok"
+    for junk in ("[]", "null", "not json", '"str"', "{"):
+        p.write_text(junk, encoding="utf-8")
+        assert store.load_settings(tmp_path) == store.Settings()
+    p.unlink()
+    assert store.load_settings(tmp_path) == store.Settings()
+
+
+def test_text_is_capped_and_the_defaults_are_empty():
+    s = store.Settings(timing_by="x" * 5000).normalised()
+    assert len(s.timing_by) == store.MAX_TEXT
+    d = store.Settings()
+    assert all(getattr(d, f.name) in ("", False, "auto") for f in fields(d))
+
+
+def test_script_props_carry_the_remembered_fields_and_the_given_title():
+    s = store.Settings(timing_by="T", original_script="O", update_details="U")
+    p = s.script_props("Song title")
+    assert (p.title, p.original_timing, p.original_script, p.update_details) == ("Song title", "T", "O", "U")
+    assert s.script_props().title == ""

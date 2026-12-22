@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import shutil
 import subprocess
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -67,8 +68,9 @@ class StageAOutput:
 
 
 def run_stage_a(wav: str | Path, lines: list[Line], *, device: str | None = None, emitter: Any = None,
-                kid: str = "") -> StageAOutput:
-    """Robust NextFire alignment of ``lines`` (text only: all times in ``lines`` are ignored)."""
+                kid: str = "", progress: Callable[[float], None] | None = None) -> StageAOutput:
+    """Robust NextFire alignment of ``lines`` (text only: all times in ``lines`` are ignored). ``progress(f)``
+    reports the share of the audio the speech model has covered."""
     from kugiri.align import nextfire
 
     emitter = emitter or nextfire.NextFireEmitter(device)
@@ -76,7 +78,7 @@ def run_stage_a(wav: str | Path, lines: list[Line], *, device: str | None = None
         from kugiri.joint.ssl import LAYERS
 
         emitter.keep(LAYERS)
-    res, emission = nextfire.align_song(wav, lines, emitter, mode="robust", kid=kid, audio_source="mix")
+    res, emission = nextfire.align_song(wav, lines, emitter, mode="robust", kid=kid, audio_source="mix", progress=progress)
     if res.uses_reference_times:  # cannot happen in robust mode; guard the "never use reference times" rule
         raise RuntimeError("Stage A used reference times")
     return StageAOutput(res, emission, int(getattr(emitter, "blank", 0)), emitter)
@@ -105,9 +107,11 @@ def refine_hypotheses(
     decode: str | None = None,
     monotone: bool | None = None,
     loaded: Any = None,
+    progress: Callable[[float], None] | None = None,
 ) -> Any:
     """Stage B on in-memory inputs. Returns a new ``AlignResult`` (start/end refined, conf/flags kept).
-    Raises :class:`RefineUnavailable` when it cannot run."""
+    Raises :class:`RefineUnavailable` when it cannot run. ``progress(f)``: the share of the model's batches done
+    (joint model only; the older refiner reports nothing)."""
     res, emission = stage_a.result, stage_a.emission
     if res.failed or emission is None:
         raise RefineUnavailable(f"Stage A failed ({res.error}); nothing to refine")
@@ -131,7 +135,7 @@ def refine_hypotheses(
 
         mel = F.log_mel(F.load_audio(wav, F.SR))
         hidden = song_features(stage_a.emitter, load_audio_16k(wav), ck["pca"]) if ck["cfg"]["n_ssl"] else None
-        return J.refine(model, ck, lines, res, emission, mel, hidden, device)
+        return J.refine(model, ck, lines, res, emission, mel, hidden, device, progress=progress)
     sources = tuple(ck.get("sources", ("mix",)))
     if sources != ("mix",):
         raise RefineUnavailable(f"{model_path} needs audio sources {sources}; only the full mix is available here")

@@ -15,7 +15,7 @@ from __future__ import annotations
 import json
 import os
 import sys
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, fields, replace
 from pathlib import Path
 
 ENV_HOME = "KUGIRI_APP_HOME"
@@ -33,15 +33,43 @@ def app_home() -> Path:
     return Path(base) / "kugiri"
 
 
+MAX_TEXT = 500  # longest value kept for a free-text setting
+
+
 @dataclass
 class Settings:
     device: str = "auto"  # auto | gpu | cpu
     refiner_path: str = ""  # explicit Stage B model file; "" = automatic
     last_dir: str = ""  # where the file dialogs start
+    show_details: bool = False  # the log panel of the window
+    # script properties of the .ass file that are remembered (the title is not: it follows the song)
+    original_script: str = ""
+    original_translation: str = ""
+    original_editing: str = ""
+    timing_by: str = ""  # "Original Timing"
+    synch_point: str = ""
+    updated_by: str = ""
+    update_details: str = ""
 
     def normalised(self) -> Settings:
-        dev = self.device if self.device in DEVICES else "auto"
-        return Settings(dev, str(self.refiner_path or ""), str(self.last_dir or ""))
+        """The same settings with unknown or damaged values replaced by the defaults."""
+        out = {}
+        for f in fields(self):
+            v, default = getattr(self, f.name), getattr(Settings(), f.name)
+            if isinstance(default, bool):
+                out[f.name] = v if isinstance(v, bool) else default
+            else:
+                out[f.name] = str(v or "")[:MAX_TEXT] if isinstance(v, str) or v is None else default
+        if out["device"] not in DEVICES:
+            out["device"] = "auto"
+        return replace(self, **out)
+
+    def script_props(self, title: str = ""):
+        """The remembered properties plus ``title`` as :class:`kugiri.output.ass_writer.ScriptProps`."""
+        from kugiri.output.ass_writer import ScriptProps
+
+        return ScriptProps(title, self.original_script, self.original_translation, self.original_editing,
+                           self.timing_by, self.synch_point, self.updated_by, self.update_details)
 
 
 def settings_path(home: Path | None = None) -> Path:
@@ -52,8 +80,8 @@ def load_settings(home: Path | None = None) -> Settings:
     """Missing or damaged settings file -> defaults (never an error: this is only a convenience)."""
     try:
         data = json.loads(settings_path(home).read_text(encoding="utf-8"))
-        known = {k: v for k, v in data.items() if k in Settings.__dataclass_fields__ and isinstance(v, str)}
-        return Settings(**known).normalised()
+        known = {k: v for k, v in data.items() if k in Settings.__dataclass_fields__}  # unknown keys: ignored
+        return Settings(**known).normalised()  # wrong types: back to the default of that one setting
     except (OSError, ValueError, TypeError, AttributeError):
         return Settings()
 

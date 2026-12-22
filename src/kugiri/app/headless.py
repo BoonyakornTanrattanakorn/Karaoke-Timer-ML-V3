@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import sys
 import threading
+import time
 from pathlib import Path
 
 from kugiri.app import lyrics as LY
@@ -19,7 +20,8 @@ from kugiri.app import store
 from kugiri.app.download import human_bytes
 from kugiri.app.errors import Cancelled, UserError
 from kugiri.app.manifest import ManifestError, load_manifest
-from kugiri.app.worker import CHECK_MEANING, Engine, Job, Msg
+from kugiri.app.worker import CHECK_MEANING, Engine, Job, Msg, log_line
+from kugiri.output.ass_writer import add_prop_arguments, props_from_args
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -33,13 +35,19 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--overwrite", action="store_true", help="replace --out if it exists")
     ap.add_argument("--setup-only", action="store_true", help="download what is missing and stop")
     ap.add_argument("--check-only", action="store_true", help="say what is missing (no download) and stop")
+    ap.add_argument("--verbose", action="store_true",
+                    help="also print the details the window shows with 'Show details': device, models, time per step, "
+                         "progress, log records of the program's parts")
+    add_prop_arguments(ap)  # --title, --timing-by, ...: the script properties written to the .ass file
     return ap
 
 
 class _Printer:
-    def __init__(self, stream=None):
+    def __init__(self, stream=None, verbose: bool = False):
         self.s = stream or sys.stderr
+        self.verbose = verbose
         self.last: dict[str, int] = {}
+        self.pct = -1
 
     def progress(self, key: str, done: int, total: int) -> None:
         pct = int(100 * done / total) if total else 0
@@ -53,8 +61,16 @@ class _Printer:
     def post(self, m: Msg) -> None:
         if m.kind == "stage":
             print(f"[{m['index']}/{m['total']}] {m['text']}", file=self.s, flush=True)
-        elif m.kind == "log":
-            print(f"    {m['text']}", file=self.s, flush=True)
+        elif m.kind == "log" and not m.get("step") and (self.verbose or not m.get("verbose")):
+            if self.verbose:
+                print(f"    {log_line(m.get('t') or time.time(), m.get('level', 'info'), m['text'])}", file=self.s, flush=True)
+            else:
+                print(f"    {m['text']}", file=self.s, flush=True)
+        elif m.kind == "bar" and self.verbose:
+            pct = int(100 * m["value"])
+            if pct // 10 != self.pct // 10 or pct == 100:  # every tenth of the bar
+                self.pct = pct
+                print(f"    progress {pct}%", file=self.s, flush=True)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -70,7 +86,7 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     settings = store.load_settings(home)
     explicit = RF.explicit_setting(settings.refiner_path, a.refiner)
-    pr = _Printer()
+    pr = _Printer(verbose=a.verbose)
     cancel = threading.Event()
     try:
         status = PV.check_setup(home, manifest, explicit)
@@ -109,7 +125,7 @@ def main(argv: list[str] | None = None) -> int:
             print("error: ffmpeg or the aligner model is missing", file=sys.stderr)
             return 2
         job = Job(a.song, prepared.sung, a.out, ff, al, a.device or settings.device, status.refiner.path,
-                  status.refiner.note)
+                  status.refiner.note, props_from_args(a))
         result = Engine().run(job, post=pr.post, cancel=cancel)
     except Cancelled:
         print("cancelled", file=sys.stderr)

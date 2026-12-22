@@ -30,17 +30,21 @@ class FakeEmitter:
 
 
 def fake_time_song(*, failed=False, error="", song_failed=False, refined=True, notes=(), check=1, raise_exc=None,
-                   call_emitter=True):
+                   call_emitter=True, steps=()):
     """Stands in for kugiri.output.time_song.time_song."""
     seen = {}
 
-    def run(audio, lyrics, *, refine_model=None, device=None, ffmpeg=None, emitter=None, refine_loaded=None, log=print, **kw):
-        seen.update(audio=audio, lyrics=lyrics, refine_model=refine_model, device=device, ffmpeg=ffmpeg, loaded=refine_loaded)
+    def run(audio, lyrics, *, refine_model=None, device=None, ffmpeg=None, emitter=None, refine_loaded=None, log=print,
+            progress=None, **kw):
+        seen.update(audio=audio, lyrics=lyrics, refine_model=refine_model, device=device, ffmpeg=ffmpeg, loaded=refine_loaded,
+                    progress=progress)
         log("lyrics: fake")
         if raise_exc:
             raise raise_exc
         if call_emitter:
             emitter(np.zeros(100, np.float32))
+        for which, f in steps:  # the progress the real models report (after each window / batch)
+            progress(which, f)
         a = types.SimpleNamespace(failed=failed, error=error, song_failed=song_failed)
         out = [OutLine([OutSyl("ki", 1000 + 3000 * i, 1500 + 3000 * i), OutSyl("mi", 1500 + 3000 * i, 2000 + 3000 * i)],
                        "CHECK p=0.8" if i < check else "") for i in range(3)]
@@ -254,3 +258,113 @@ def test_resolve_device_without_torch_cuda(monkeypatch):
     assert e.value.kind == "gpu"
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     assert W.resolve_device("auto") == ("cuda", "")
+
+
+# ---------------------------------------------------------------------------- details, progress, properties
+
+
+def test_stage_value_follows_the_weights_and_is_monotone():
+    assert abs(sum(W.STAGE_WEIGHTS) - 1.0) < 1e-9 and len(W.STAGE_WEIGHTS) == len(W.STAGES)
+    assert W.stage_value(0) == 0.0 and W.stage_value(4, 1.0) == pytest.approx(1.0)
+    vals = [W.stage_value(i, f / 10) for i in range(5) for f in range(11)]
+    assert vals == sorted(vals) and W.stage_value(2, 5.0) == W.stage_value(3, 0.0) and W.stage_value(2, -1) == W.stage_value(2)
+
+
+def test_progress_moves_the_bar_with_real_fractions_only(env):
+    env.use(fake_time_song(steps=[("stage_a", 0.25), ("stage_a", 0.5), ("stage_a", 1.0), ("stage_b", 0.5), ("stage_b", 1.0)]))
+    _, msgs = run_all(W.Engine(), env.job)
+    bars = [m for m in msgs if m.kind == "bar"]
+    vals = [m["value"] for m in bars]
+    assert vals == sorted(vals) and vals[-1] == 1.0
+    a = [m for m in bars if m["stage"] == 3]  # while the speech model works: inside step 3, between its edges
+    assert [round(m["fraction"], 2) for m in a] == [0.25, 0.5]
+    assert all(W.stage_value(2) < m["value"] < W.stage_value(3) for m in a)
+    assert [m["fraction"] for m in bars if m["stage"] == 4][:3] == [0.0, 0.5, 1.0]  # step 4 starts when step 3 is done
+    assert [(m["index"], m["value"]) for m in msgs if m.kind == "stage"][3] == (4, W.stage_value(3))
+    assert [m["index"] for m in msgs if m.kind == "stage"] == [1, 2, 3, 4, 5]  # no flipping back and forth
+
+
+def test_cancel_is_honoured_inside_the_progress_callback(env):
+    env.use(fake_time_song(steps=[("stage_b", 0.5)]))
+    eng = W.Engine()
+    bg = W.Background()
+    emitter = eng._get_emitter("cpu", env.job.aligner)
+    emitter.hook = bg.cancel.set
+    bg.start(eng.run, env.job)
+    bg.join(30)
+    assert [m.kind for m in bg.drain()][-1] == "cancelled"
+
+
+def test_engine_logs_device_models_stage_times_and_the_result(env):
+    env.use(fake_time_song())
+    env.job.refiner = env.tmp / "model.pt"
+    eng = W.Engine()
+    eng._get_refiner = lambda device, path: ("model", {})
+    _, msgs = run_all(eng, env.job)
+    logs = [m for m in msgs if m.kind == "log"]
+    text = "\n".join(m["text"] for m in logs)
+    for want in ("Device: cpu", "Listening model:", "Fine-timing model:", "model.pt", "Step 3 of 5: Listening to the song",
+                 "Starting up:", "Reading the song:", "Saving the file:", "3 lines, 1 marked CHECK; saved", "everything took", "lyrics: fake"):
+        assert want in text, want
+    assert all(isinstance(m["t"], float) and m["level"] in ("info", "warning", "error") for m in logs)
+    assert not any(m["verbose"] for m in logs if m["text"] == "lyrics: fake")  # the old line stays visible without --verbose
+
+
+def test_the_job_properties_end_up_in_the_file_and_the_title_defaults_to_the_song(env):
+    from kugiri.output.ass_writer import ScriptProps
+
+    env.use(fake_time_song())
+    run_all(W.Engine(), env.job)
+    text = env.job.out.read_bytes().decode("utf-8-sig")
+    assert "Title: song\r\n" in text and "Original Timing" not in text  # nothing is filled in on its own
+    env.job.props = ScriptProps(title="  ", original_timing="Me, and you {x}", update_details="line1\nline2")
+    run_all(W.Engine(), env.job)
+    text = env.job.out.read_bytes().decode("utf-8-sig")
+    assert "Title: song\r\n" in text and "Original Timing: Me, and you {x}\r\n" in text and "Update Details: line1 line2\r\n" in text
+    env.job.props = ScriptProps(title="My title")
+    run_all(W.Engine(), env.job)
+    assert "Title: My title\r\n" in env.job.out.read_bytes().decode("utf-8-sig")
+
+
+def test_log_handler_only_queues_records_and_ignores_the_windows_own_logger():
+    import logging
+
+    posted = []
+    log = logging.getLogger("kugiri.output.demo")
+    old = logging.getLogger("kugiri").level
+    with W.capture_logs(posted.append):
+        assert logging.getLogger("kugiri").isEnabledFor(logging.INFO)  # even if nothing configured logging
+        log.info("hello %s", "world")
+        log.warning("careful")
+        try:
+            1 / 0
+        except ZeroDivisionError:
+            log.exception("broke")
+        log.debug("too detailed")
+        logging.getLogger("kugiri.app").error("the window's own")  # what the window writes to its file
+        logging.getLogger("other.library").warning("not ours")
+    log.info("after")  # handler removed
+    assert logging.getLogger("kugiri").level == old and not logging.getLogger("kugiri").handlers
+    assert [m["text"] for m in posted][:2] == ["output.demo: hello world", "output.demo: careful"]
+    assert [m["level"] for m in posted] == ["info", "warning", "error"]
+    assert "ZeroDivisionError" in posted[2]["text"] and "Traceback" in posted[2]["text"]  # the full traceback
+    assert all(m.kind == "log" and m["src"] == "logger" and m["verbose"] for m in posted) and len(posted) == 3
+
+
+def test_records_from_other_threads_arrive_on_the_queue(env):
+    import logging
+
+    def fake(*a, **kw):
+        t = threading.Thread(target=lambda: logging.getLogger("kugiri.align.demo").warning("from a thread"))
+        t.start()
+        t.join()
+        return fake_time_song()(*a, **kw)
+
+    env.use(fake)
+    _, msgs = run_all(W.Engine(), env.job)
+    assert any(m.kind == "log" and m.get("src") == "logger" and "from a thread" in m["text"] for m in msgs)
+
+
+def test_log_line_format():
+    assert W.log_line(0, "info", "x").endswith("  x") and "WARNING: y" in W.log_line(0, "warning", "y")
+    assert "ERROR: z" in W.log_line(0, "error", "z") and W.log_line(0, "info", "x")[2] == ":"

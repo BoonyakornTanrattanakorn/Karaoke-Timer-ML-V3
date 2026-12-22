@@ -7,24 +7,42 @@
 * Cancel is a ``threading.Event``. It is looked at between the model's steps (a step in progress finishes), by
   raising :class:`~kugiri.app.errors.Cancelled`, which the timing code's ``except Exception`` does not swallow.
 
+Messages (``Msg.kind``): ``stage`` (a step starts; ``value`` = where the bar stands), ``bar`` (``value`` 0..1,
+real progress inside a step), ``log`` (one line for the details panel: ``text``, ``level``, ``t``, ``verbose``;
+``src="logger"`` when it is a record of a ``kugiri`` Python logger), ``done``, ``failed``, ``cancelled``.
+
 The same code serves the window and the headless command.
 """
 
 from __future__ import annotations
 
+import logging
 import queue
 import threading
 import time
 import traceback
-from collections.abc import Callable
-from dataclasses import dataclass, field
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
 from kugiri.app.errors import Cancelled, UserError
+from kugiri.output.ass_writer import ScriptProps
 
 STAGES = ("Starting up", "Reading the song", "Listening to the song", "Working out the timing", "Saving the file")
+# How much of the bar each step takes. Inside a step the bar follows the real work done (Stage A: share of the audio
+# the speech model has covered, Stage B: share of its batches); a step with nothing to report stays at its start.
+# The shares are a choice, set from the time the steps took for a 3.8 minute song on a GPU (1.4 / 0.2 / 5.3 / 1.2 s;
+# the processor spends most of its time in the listening step, which is also where the model is loaded on a cold start).
+STAGE_WEIGHTS = (0.08, 0.02, 0.60, 0.28, 0.02)
 GPU_WORDS = ("cuda", "out of memory", "cublas", "cudnn", "no kernel image", "nvidia", "device-side assert", "hip error")
+
+
+def stage_value(stage: int, fraction: float = 0.0) -> float:
+    """Where the bar stands (0..1) at ``fraction`` of step ``stage`` (0-based)."""
+    f = min(1.0, max(0.0, fraction))
+    return min(1.0, sum(STAGE_WEIGHTS[:stage]) + STAGE_WEIGHTS[stage] * f)
 
 
 @dataclass
@@ -40,6 +58,52 @@ class Msg:
 
 
 Post = Callable[[Msg], None]
+
+LOG_NAME = "kugiri"
+WINDOW_LOGGER = "kugiri.app"  # what the window itself writes to its log file: not repeated into the details
+
+
+class QueueLogHandler(logging.Handler):
+    """Puts the records of the ``kugiri`` loggers on the message queue (``post`` only does ``queue.put``), so the
+    window can show them from its own thread: tkinter must not be touched from here."""
+
+    def __init__(self, post: Post):
+        super().__init__(logging.INFO)
+        self._post = post
+        self.setFormatter(logging.Formatter("%(name)s: %(message)s"))
+
+    def emit(self, record: logging.LogRecord) -> None:
+        if record.name == WINDOW_LOGGER:
+            return
+        try:
+            level = "error" if record.levelno >= logging.ERROR else "warning" if record.levelno >= logging.WARNING else "info"
+            text = self.format(record)
+            self._post(Msg("log", {"text": text.removeprefix("kugiri."), "level": level, "t": record.created,
+                                   "verbose": True, "src": "logger"}))
+        except Exception:
+            self.handleError(record)
+
+
+@contextmanager
+def capture_logs(post: Post) -> Iterator[QueueLogHandler]:
+    """While active, the records of the ``kugiri`` loggers (INFO and up) become ``log`` messages."""
+    logger = logging.getLogger(LOG_NAME)
+    handler, old_level = QueueLogHandler(post), logger.level
+    if not logger.isEnabledFor(logging.INFO):
+        logger.setLevel(logging.INFO)
+    logger.addHandler(handler)
+    try:
+        yield handler
+    finally:
+        logger.removeHandler(handler)
+        logger.setLevel(old_level)
+
+
+def log_line(t: float, level: str, text: str) -> str:
+    """One line of the details panel: ``12:03:45  text`` (``WARNING`` / ``ERROR`` get a word in front)."""
+    tag = {"warning": "WARNING: ", "error": "ERROR: "}.get(level, "")
+    stamp = time.strftime("%H:%M:%S", time.localtime(t))
+    return f"{stamp}  {tag}{text}"
 
 
 class Background:
@@ -109,6 +173,7 @@ class Job:
     device: str = "auto"  # auto | gpu | cpu
     refiner: Path | None = None
     refiner_note: str = ""
+    props: ScriptProps = field(default_factory=ScriptProps)  # script properties of the file (title "" = song name)
 
 
 @dataclass
@@ -136,6 +201,10 @@ CHECK_MEANING = ("CHECK means the program is not sure about that line's timing. 
                  "the more likely the line is off by more than a fifth of a second).")
 
 
+CHECK_SHORT = ("CHECK = Kugiri is not sure about the line. Look at these first in Aegisub (Actor column, e.g. "
+               "\"CHECK p=0.80\": the higher, the likelier the line is off by more than 0.2 s).")
+
+
 def is_gpu_problem(text: str) -> bool:
     t = text.lower()
     return any(w in t for w in GPU_WORDS)
@@ -154,6 +223,18 @@ def resolve_device(choice: str) -> tuple[str, str]:
     if choice == "gpu":
         raise UserError("No usable graphics card was found for Torch, so the GPU cannot be used.", "gpu")
     return "cpu", "No usable graphics card found; using the CPU."
+
+
+def device_name(device: str) -> str:
+    """``cuda`` -> ``cuda (NVIDIA ...)``, for the details."""
+    if device != "cuda":
+        return device
+    try:
+        import torch
+
+        return f"cuda ({torch.cuda.get_device_name(0)})"
+    except Exception:
+        return device
 
 
 def check_job(job: Job) -> None:
@@ -176,7 +257,7 @@ def check_job(job: Job) -> None:
 
 
 class _Tap:
-    """Wraps the Stage A emitter to tell the window when the model starts and stops, and to honour Cancel."""
+    """Wraps the Stage A emitter to tell the window when the model starts, and to honour Cancel between windows."""
 
     def __init__(self, inner: Any, stage: Callable[[int], None], cancel: threading.Event):
         self._inner, self._stage, self._cancel = inner, stage, cancel
@@ -191,7 +272,6 @@ class _Tap:
         out = self._inner(wav)
         if self._cancel.is_set():
             raise Cancelled()
-        self._stage(3)
         return out
 
 
@@ -238,24 +318,48 @@ class Engine:
         return self._refine
 
     def run(self, job: Job, *, post: Post, cancel: threading.Event) -> Result:
+        with capture_logs(post):
+            return self._run(job, post, cancel)
+
+    def _run(self, job: Job, post: Post, cancel: threading.Event) -> Result:
         t0 = time.perf_counter()
         check_job(job)
         notes: list[str] = []
         total = len(STAGES)
-        current = [-1]
+        current, began = [-1], [t0]
+
+        def log(text: str, level: str = "info", verbose: bool = False, step: bool = False) -> None:
+            post(Msg("log", {"text": str(text), "level": level, "t": time.time(), "verbose": verbose, "step": step}))
 
         def stage(i: int) -> None:
             if i != current[0]:
-                current[0] = i
-                post(Msg("stage", {"index": i + 1, "total": total, "text": STAGES[i]}))
+                now = time.perf_counter()
+                if current[0] >= 0:
+                    log(f"{STAGES[current[0]]}: {now - began[0]:.1f} s", verbose=True)
+                current[0], began[0] = i, now
+                log(f"Step {i + 1} of {total}: {STAGES[i]}", verbose=True, step=True)
+                post(Msg("stage", {"index": i + 1, "total": total, "text": STAGES[i], "value": stage_value(i)}))
 
-        def log(text: str) -> None:
-            post(Msg("log", {"text": str(text)}))
+        def progress(which: str, fraction: float) -> None:
+            """Real progress of the models, from time_song: bar position and the pause point for Cancel."""
+            if cancel.is_set():
+                raise Cancelled()
+            if which == "stage_a" and fraction >= 1.0:  # the speech model is done; the timing work begins
+                stage(3)
+                fraction = 0.0
+            else:
+                stage(2 if which == "stage_a" else 3)
+            post(Msg("bar", {"value": stage_value(current[0], fraction), "stage": current[0] + 1, "fraction": fraction}))
 
+        log(f"Song: {job.song}", verbose=True)
+        log(f"Lyrics: {len(job.lyrics)} lines; file will be saved as {job.out}", verbose=True)
         stage(0)
         device, dev_note = resolve_device(job.device)
         if dev_note:
             notes.append(dev_note)
+        log(f"Device: {device_name(device)} (setting: {job.device})" + (f". {dev_note}" if dev_note else ""), verbose=True)
+        log(f"Listening model: {job.aligner}", verbose=True)
+        log(f"ffmpeg: {job.ffmpeg}", verbose=True)
         if cancel.is_set():
             raise Cancelled()
         emitter = self._get_emitter(device, job.aligner)
@@ -267,16 +371,21 @@ class Engine:
             except Exception as e:  # a broken refiner file must not stop the song
                 notes.append(f"The fine-timing model could not be loaded ({type(e).__name__}: {e}); "
                              "the first stage's timing is used.")
+                log(notes[-1], "warning", verbose=True)
                 refine_path = None
         elif job.refiner_note:
             notes.append(job.refiner_note)
+        log(f"Fine-timing model: {refine_path}" if refine_path is not None else "Fine-timing model: none", verbose=True)
         stage(1)
         tap = _Tap(emitter, stage, cancel)
         from kugiri.output.time_song import time_song
 
+        def song_log(text: str) -> None:
+            log(text, "warning" if str(text).startswith("WARNING") else "info")
+
         try:
             song = time_song(job.song, list(job.lyrics), refine_model=refine_path, device=device,
-                             ffmpeg=job.ffmpeg, emitter=tap, refine_loaded=loaded, log=log)
+                             ffmpeg=job.ffmpeg, emitter=tap, refine_loaded=loaded, log=song_log, progress=progress)
         except Cancelled:
             raise
         except FileNotFoundError as e:
@@ -288,6 +397,7 @@ class Engine:
         except ValueError as e:
             raise UserError("The lyrics contain nothing that can be sung.", "lyrics", str(e)) from e
         stage(3)
+        post(Msg("bar", {"value": stage_value(3, 1.0), "stage": 4, "fraction": 1.0}))
         a = song.stage_a
         if a.failed:
             err = str(a.error or "")
@@ -306,13 +416,17 @@ class Engine:
         stage(4)
         from kugiri.output.ass_writer import WriteOptions, write_ass
 
-        opt = WriteOptions(title=job.song.stem, notes=[f"stage B: {'refined' if song.refined else 'not applied'}"]
-                           + list(song.notes))
+        opt = WriteOptions(props=replace(job.props, title=job.props.title.strip() or job.song.stem),
+                           notes=[f"stage B: {'refined' if song.refined else 'not applied'}"] + list(song.notes))
         try:
             write_ass(job.out, song.out_lines, opt)
         except OSError as e:
             raise UserError(f"Could not save {job.out}: {e}", "output") from e
         n_check = sum(1 for ln in song.out_lines if ln.check)
+        log(f"{len(song.out_lines)} lines, {n_check} marked CHECK; saved {job.out}", verbose=True)
+        post(Msg("bar", {"value": 1.0, "stage": 5, "fraction": 1.0}))
+        log(f"{STAGES[4]}: {time.perf_counter() - began[0]:.1f} s; everything took {time.perf_counter() - t0:.1f} s",
+            verbose=True)
         mismatch = bool(getattr(a, "song_failed", False))
         if mismatch:
             notes.append("The lyrics do not seem to match this song, so every line is marked CHECK. "

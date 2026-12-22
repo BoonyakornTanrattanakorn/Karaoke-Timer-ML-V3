@@ -24,6 +24,7 @@ import argparse
 import sys
 import tempfile
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -32,7 +33,8 @@ import numpy as np
 
 from kugiri.config import DATA_DIR
 from kugiri.output import syllabify as SY
-from kugiri.output.ass_writer import OutLine, OutSyl, WriteOptions, write_ass
+from kugiri.output.ass_writer import (DEFAULT_LINE_STYLE, LINE_KINDS, OutLine, OutSyl, WriteOptions, add_prop_arguments,
+                                      props_from_args, write_ass)
 from kugiri.types import Line, Syllable
 
 DEFAULT_REFINE_MODEL = DATA_DIR / "refine" / "joint_v3" / "model.pt"
@@ -66,7 +68,7 @@ def read_lyrics(path: str | Path) -> list[str]:
 
 def make_lines(units: list[list[SY.Unit]]) -> list[Line]:
     """Syllable units -> text-only :class:`Line` objects (all times 0; the aligners ignore them)."""
-    return [Line(i, 0, 0, "Default", "", [Syllable(u.text, 0, 0) for u in us]) for i, us in enumerate(units)]
+    return [Line(i, 0, 0, DEFAULT_LINE_STYLE, "", [Syllable(u.text, 0, 0) for u in us]) for i, us in enumerate(units)]
 
 
 def line_confidences(lines: list[Line], res: Any) -> dict[int, tuple[float, bool]]:
@@ -124,8 +126,13 @@ def time_song(
     emitter: Any = None,
     refine_loaded: Any = None,
     log=print,
+    progress: Callable[[str, float], None] | None = None,
 ) -> TimedSong:
-    """Lyrics lines + audio file -> :class:`TimedSong`. ``refine_model=None`` skips Stage B."""
+    """Lyrics lines + audio file -> :class:`TimedSong`. ``refine_model=None`` skips Stage B.
+
+    ``log(text)`` gets one line per step. ``progress(stage, fraction)`` (``stage`` is ``"stage_a"`` or ``"stage_b"``,
+    ``fraction`` 0..1) reports how much of the model's work is done, where that is known (Stage A: the share of the
+    audio the speech model has covered; Stage B: the share of its batches). It changes no result."""
     from kugiri.output import adapter
 
     t0 = time.perf_counter()
@@ -140,9 +147,12 @@ def time_song(
         wav = adapter.decode_audio(audio, Path(td) / "audio.wav", ffmpeg=ffmpeg)
         tm["decode_s"] = time.perf_counter() - t
         t = time.perf_counter()
-        sa = adapter.run_stage_a(wav, lines, device=device, emitter=emitter, kid=Path(audio).stem)
+        on_a = (lambda f: progress("stage_a", f)) if progress else None
+        sa = adapter.run_stage_a(wav, lines, device=device, emitter=emitter, kid=Path(audio).stem, progress=on_a)
         tm["stage_a_s"] = time.perf_counter() - t
         res_a = sa.result
+        log(f"audio length {res_a.audio_dur_s:.1f} s"
+            + (f" (listened to in {res_a.chunk_s:.0f} s windows)" if getattr(res_a, "chunk_s", 0) else ""))
         notes: list[str] = []
         if res_a.failed:
             notes.append(f"Stage A failed ({res_a.error}); even spacing, every line marked")
@@ -151,8 +161,10 @@ def time_song(
         final, refined = res_a, False
         if refine_model is not None and not res_a.failed:
             t = time.perf_counter()
+            on_b = (lambda f: progress("stage_b", f)) if progress else None
             try:
-                final = adapter.refine_hypotheses(refine_model, wav, lines, sa, device=device, loaded=refine_loaded)
+                final = adapter.refine_hypotheses(refine_model, wav, lines, sa, device=device, loaded=refine_loaded,
+                                                  progress=on_b)
                 refined = True
             except adapter.RefineUnavailable as e:
                 notes.append(f"Stage B skipped: {e}")
@@ -185,8 +197,12 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--lead-out-ms", type=int, default=0)
     ap.add_argument("--gap-min-ms", type=int, default=300, help="pauses at least this long become empty \\k syllables")
     ap.add_argument("--min-syl-cs", type=int, default=0, help="minimum syllable duration in cs (1 avoids \\k0 but moves times)")
-    ap.add_argument("--dialogue", action="store_true", help="write Dialogue events (visible on the video) instead of KM-style Comments")
-    ap.add_argument("--title", default=None)
+    ap.add_argument("--line-kind", choices=LINE_KINDS, default="km",
+                    help="km (default): the template, the karaoke Comments and the fx Dialogues made from them, as "
+                         "Aegisub would have it, so a player shows the lines; comment: karaoke Comments only; "
+                         "dialogue: Dialogue events only")
+    ap.add_argument("--dialogue", action="store_true", help="same as --line-kind dialogue")
+    add_prop_arguments(ap)
     a = ap.parse_args(argv)
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
@@ -195,8 +211,8 @@ def main(argv: list[str] | None = None) -> int:
     song = time_song(a.audio, read_lyrics(a.lyrics), refine_model=None if a.no_refine else a.refine_model,
                      device=a.device, ffmpeg=a.ffmpeg, syllabify=syl_kw, check_conf=a.check_conf)
     opt = WriteOptions(gap_min_ms=a.gap_min_ms, min_syl_cs=a.min_syl_cs, lead_in_ms=a.lead_in_ms, lead_out_ms=a.lead_out_ms,
-                       line_kind="dialogue" if a.dialogue else "comment", title=a.title or a.audio.stem,
-                       notes=[f"stage B: {'refined' if song.refined else 'not applied'}"] + song.notes)
+                       line_kind="dialogue" if a.dialogue else a.line_kind,
+                       props=props_from_args(a, a.audio.stem), notes=[f"stage B: {'refined' if song.refined else 'not applied'}"] + song.notes)
     write_ass(a.out, song.out_lines, opt)
     n_check = sum(1 for ln in song.out_lines if ln.check)
     print(f"wrote {a.out}: {len(song.out_lines)} lines, {n_check} marked CHECK, "

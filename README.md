@@ -17,9 +17,30 @@ You need a Windows PC, a song (any audio or video file) and its lyrics. Nothing 
    disk space (an estimate: the installed size could not be measured here).
 4. Choose the song, paste the lyrics (or open a `.txt`), check where the file will be saved, press **Make karaoke**.
    It takes a few minutes per song on an ordinary processor; an NVIDIA graphics card makes it faster
-   (the same program runs on both, the setting "Run on" chooses).
-5. Open the `.ass` file in [Aegisub](https://aegisub.org/). Lines Kugiri is unsure about are marked **CHECK** in the
-   Actor column: look at those first.
+   (the same program runs on both, **Settings…** has "Run on").
+5. The `.ass` file **plays directly** in mpv, VLC and other players that show subtitles (load it next to the video:
+   each line appears a little early, fades in and the words fill with colour as they are sung), and opens in
+   [Aegisub](https://aegisub.org/) for checking. Lines Kugiri is unsure about are marked **CHECK** in the Actor
+   column: look at those first.
+
+**Drag and drop.** Every input takes files dropped on it: the song box (audio or video), the lyrics box (a `.txt` or
+`.lrc` file; text dragged from elsewhere is added too), the Save as box (a folder, or an `.ass` file name) and, in
+Settings, the fine-timing model box (`.pt`). Dropped anywhere else in the window, the file type decides: audio or
+video becomes the song, `.txt`/`.lrc` the lyrics, `.pt` the model, and a song and a lyrics file dropped together set
+both. A file of the wrong type, or two songs at once, gets a plain message instead of being guessed at. Lyrics dropped
+over text you typed can be taken back with Ctrl+Z. Drops are ignored while a song is being timed. If drag and drop
+cannot start on a PC, the window says nothing and works with the buttons as before (one line in `kugiri-app.log`).
+
+**File info.** *Title* (filled in from the song's file name; type your own and it stays) and *Timing by* are on the
+main page; **Script properties…** has all of Aegisub's fields (Original script, Translation, Editing, Synch point,
+Updated by, Update details). They are written at the top of the file, empty ones are left out. Everything but the title
+is remembered for the next time; *Timing by* starts empty, Kugiri never fills in a name for you.
+
+**Show details** opens a log under the buttons: the chosen device and model files, the length of the song, every step
+with the seconds it took, warnings, how many lines are marked CHECK, where the file was saved and, if something goes
+wrong, the full error. It can be switched on at any time, also in the middle of a song, and shows what was logged so far;
+**Copy** puts it on the clipboard. The progress bar follows the real work of the models where that is known (the second
+step shows nothing in between for a song under 8 minutes, the speech model then runs in one go).
 
 **Lyrics.** One sung line per text line. Romaji and English are used as they are. Ordinary Japanese lyrics (kanji and
 kana) are turned into romaji for you, and the result is shown **before** anything is timed, because readings of kanji in
@@ -29,7 +50,9 @@ time stamps such as `[01:23.45]`, music symbols and blank lines are removed, and
 **Your files** are in `%LOCALAPPDATA%\Kugiri` (set `KUGIRI_APP_HOME` to use another folder; delete the folder to remove
 everything it downloaded). If something goes wrong the window says what, and details are in `kugiri-app.log` there.
 
-Without a window (for testing): `python -m kugiri.app --song S --lyrics L --out O.ass [--device cpu]`.
+Without a window (for testing): `python -m kugiri.app --song S --lyrics L --out O.ass [--device cpu] [--verbose]
+[--title T] [--timing-by NAME] [--original-script ...] [--synch-point ...] [--updated-by ...] [--update-details ...]`;
+`--verbose` prints the same details as "Show details".
 For developers: `uv sync` still gives the full environment below; the app uses the `app` extra.
 
 ## Setup
@@ -70,7 +93,9 @@ uv run python -m kugiri.data.separate --status
 #    --autocast fp16 on CUDA (faster / less VRAM, unvalidated)
 
 # Time a song: audio + romaji lyrics (one line per lyric line) -> Aegisub .ass
-# Lines that are probably wrong get "CHECK p=0.xx" in the Actor column.
+# Lines that are probably wrong get "CHECK p=0.xx" in the Actor column. The file has the Karaoke Mugen layout with
+# the karaoke template applied (the "Comment ... karaoke" lines to edit, plus the "Dialogue ... fx" lines a player shows);
+# --line-kind comment writes the karaoke comments only, --title / --timing-by / ... fill the script properties.
 uv run python -m kugiri.output.time_song --audio song.flac --lyrics lyrics.txt --out song.ass
 
 # Stage A run (writes hypotheses + emissions to data/runs/<name>/); --mode global is the plain baseline
@@ -118,9 +143,9 @@ uv run python scripts/mora_survey.py
 | `src/kugiri/eval/metrics.py` | Boundary metrics (T1/T2/T3 from proposal §1a) |
 | `src/kugiri/joint/` | Stage B: model that reads audio and lyrics together; hidden-state features, packing, train / infer CLIs |
 | `src/kugiri/refine/` | Older Stage B: 5 ms log-mel features, CNN on 1 s windows, train / infer / report CLIs |
-| `src/kugiri/app/` | Window for users: first-run downloads, lyrics clean-up, runs the pipeline |
+| `src/kugiri/app/` | Window for users: first-run downloads, lyrics clean-up, runs the pipeline; `dropping.py` decides what dropped files do |
 | `src/kugiri/align/` | Stage A: NextFire CTC alignment, robust mode, review flags |
-| `src/kugiri/output/` | Stage C: syllabifier, `.ass` writer, `time_song` command |
+| `src/kugiri/output/` | Stage C: syllabifier, `.ass` writer (karaoke comments + the fx lines a player shows), `time_song` command |
 
 ## Licence
 

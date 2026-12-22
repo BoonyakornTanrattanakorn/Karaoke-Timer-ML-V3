@@ -112,8 +112,9 @@ def to_device(b: dict, device: str) -> dict:
     return out
 
 
-def predict_song(model, s: D.Song, device: str, *, use_ssl: bool, batch: int = 8) -> list[tuple]:
-    """[(f0, unit ids, log-probs [n, 2, T])] for the chunks of one song, every unit once."""
+def predict_song(model, s: D.Song, device: str, *, use_ssl: bool, batch: int = 8, progress=None) -> list[tuple]:
+    """[(f0, unit ids, log-probs [n, 2, T])] for the chunks of one song, every unit once. ``progress(f)``: the
+    share of the batches done (it changes nothing in the result)."""
     import torch
 
     items = D.infer_items(s)
@@ -125,6 +126,8 @@ def predict_song(model, s: D.Song, device: str, *, use_ssl: bool, batch: int = 8
             lp = model(b)
         for i, (it, mine) in enumerate(part):
             out.append((it[1], it[2][mine], lp[i, torch.as_tensor(mine, device=lp.device)].float().cpu().numpy()))
+        if progress:
+            progress(min(1.0, (a + len(part)) / len(items)))
     return out
 
 

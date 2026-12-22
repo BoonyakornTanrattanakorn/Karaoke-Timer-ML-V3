@@ -59,14 +59,22 @@ def export(src: list[Path], out: Path, infer: dict | None = None, note: str = ""
                 "pca": {k: torch.from_numpy(v) for k, v in z.items()}}, out)
 
 
-def predict(models, song: D.Song, device: str, passes: int = 1) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+def predict(models, song: D.Song, device: str, passes: int = 1,
+            progress=None) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """(start, end) in ms and the probability that the start is more than 200 ms off. A second pass looks
-    again with the audio centred on the new times."""
+    again with the audio centred on the new times. ``progress(f)``: share of the model runs (batches of every
+    weight set in every pass) done; it changes nothing in the result."""
     from kugiri.joint.train import decode_song, p_off, predict_song
 
     use_ssl = models[0].ssl is not None
+    runs = max(1, passes) * len(models)
+    done = 0
     for _ in range(max(1, passes)):
-        preds = [predict_song(m, song, device, use_ssl=use_ssl) for m in models]
+        preds = []
+        for m in models:
+            sub = None if progress is None else (lambda f, k=done: progress((k + f) / runs))
+            preds.append(predict_song(m, song, device, use_ssl=use_ssl, progress=sub))
+            done += 1
         mix = [(p[0][0], p[0][1], np.log(np.mean([np.exp(x[2]) for x in p], axis=0) + 1e-12) if len(p) > 1 else p[0][2])
                for p in zip(*preds)]
         st, en = decode_song(song, mix)
@@ -96,7 +104,8 @@ def apply_result(res, start: np.ndarray, end: np.ndarray, bad: np.ndarray):
     return out
 
 
-def refine(models, ck: dict, lines, res, emission: np.ndarray, mel5: np.ndarray, hidden: np.ndarray | None, device: str):
+def refine(models, ck: dict, lines, res, emission: np.ndarray, mel5: np.ndarray, hidden: np.ndarray | None, device: str,
+           progress=None):
     """New ``AlignResult`` for text-only ``lines`` (their times are ignored). ``mel5``: 5 ms log-mel of the
     song, ``hidden``: ``joint.ssl`` features (needed if the model was trained with them)."""
     from kugiri.refine.classes import unit_structure
@@ -108,7 +117,7 @@ def refine(models, ck: dict, lines, res, emission: np.ndarray, mel5: np.ndarray,
         raise ValueError(f"{len(res.hyps)} hypotheses for {len(st)} syllables")
     song = D.make_song("adhoc", lines, res, D.pack_mel(mel5), D.pack_em(emission), hidden, D.token_table(), st,
                        (res.audio_dur_s or len(mel5) * 0.005) * 1000.0)
-    return apply_result(res, *predict(models, song, device, int(ck.get("infer", {}).get("passes", 1))))
+    return apply_result(res, *predict(models, song, device, int(ck.get("infer", {}).get("passes", 1)), progress))
 
 
 def refine_run(base_run: Path, out_run: Path, kids: list[str], model_path: Path, device: str = "cuda",

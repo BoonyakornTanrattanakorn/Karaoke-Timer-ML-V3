@@ -1,0 +1,335 @@
+"""The window with its pieces added later: drag and drop, details panel, script properties, saved settings.
+Needs a display (skipped without one); the window stays hidden."""
+
+import json
+import time
+import types
+from pathlib import Path
+
+import pytest
+from apphelp import make_manifest
+
+tk = pytest.importorskip("tkinter")
+from kugiri.app import dropping as DR  # noqa: E402
+from kugiri.app import gui, store  # noqa: E402
+from kugiri.app import worker as W  # noqa: E402
+from kugiri.app.errors import UserError  # noqa: E402
+
+
+@pytest.fixture(scope="module")
+def root():
+    """One hidden window for the whole module (the windows of the tests are built in it one after the other): a second
+    ``Tk()`` in a process that has freed its last one often cannot find Tcl's own files again (Windows, uv's Python)."""
+    try:
+        r = tk.Tk()
+    except tk.TclError as e:
+        pytest.skip(f"no display ({e})")
+    r.withdraw()
+    yield r
+    r.destroy()
+
+
+@pytest.fixture(autouse=True)
+def _free_tk_objects():
+    """tkinter variables and fonts must be freed on the main thread: a garbage collection in another test's worker
+    thread (``Engine.drop_models``) would otherwise free the leftovers of a destroyed window there and crash."""
+    import gc
+
+    yield
+    gc.collect()
+
+
+def build(root, home, monkeypatch):
+    """A fresh window (no downloads) in the shared root; ``close`` removes it again."""
+    monkeypatch.setattr(gui.KugiriApp, "begin", lambda self, clean=False: self._after_setup())
+    a = gui.KugiriApp(root, home, make_manifest("http://127.0.0.1:1", {"config.json": b"{}"}, b"zip"))
+    return a
+
+
+def close(a):
+    root = a.root
+    for i in root.tk.splitlist(root.tk.call("after", "info")):  # the window's polling loop
+        root.after_cancel(i)
+    for w in root.winfo_children():
+        w.destroy()
+    root.withdraw()
+
+
+@pytest.fixture
+def app(root, tmp_path, monkeypatch):
+    a = build(root, tmp_path / "home", monkeypatch)
+    a.tmp = tmp_path
+    yield a
+    close(a)
+
+
+def drop_event(app, data, kind="files"):
+    typ = app._dnd_files if kind == "files" else app._dnd_text
+    return types.SimpleNamespace(type=typ, data=data, action="copy", x_root=app.lyrics.winfo_rootx() + 5,
+                                 y_root=app.lyrics.winfo_rooty() + 5)
+
+
+def make(tmp, *names):
+    d = tmp / "my music"
+    d.mkdir(exist_ok=True)
+    out = []
+    for n in names:
+        (d / n).write_text("ki mi no na ma e\nsa yo na ra\n" if n.endswith(".txt") else "x", encoding="utf-8")
+        out.append(str(d / n))
+    return out
+
+
+def test_drag_and_drop_is_registered_with_tkdnd(app):
+    pytest.importorskip("tkinterdnd2")
+    assert app.dnd
+    for w in (app.main_page, app.song_entry, app.lyrics, app.out_entry, app._drop_boxes["song"]):
+        assert w.tk.call("bind", str(w), "<<Drop>>")  # a tkdnd binding is there
+
+
+def test_the_window_works_without_tkdnd(root, tmp_path, monkeypatch, caplog):
+    import sys
+
+    monkeypatch.setitem(sys.modules, "tkinterdnd2", None)  # "import tkinterdnd2" fails
+    with caplog.at_level("INFO", logger="kugiri.app"):
+        a = build(root, tmp_path / "h", monkeypatch)
+    try:
+        assert not a.dnd and a.mode == "idle" and "drag" not in a.intro.cget("text").lower()
+        assert len([r for r in caplog.records if "Drag and drop is not available" in r.message]) == 1
+        a.set_song("C:/x/s.mp3")
+        assert a.song_var.get() == str(Path("C:/x/s.mp3"))
+    finally:
+        close(a)
+
+
+def test_tk_splitlist_handles_braces_spaces_and_japanese(app):
+    data = "{C:/my music/歌 - song.mp3} C:/plain/l.txt {C:/with {nested} brace/x.pt}"
+    assert list(app.root.tk.splitlist(data)) == ["C:/my music/歌 - song.mp3", "C:/plain/l.txt", "C:/with {nested} brace/x.pt"]
+
+
+def test_dropping_a_song_and_lyrics_sets_both_and_the_title_follows(app):
+    song, lyr = make(app.tmp, "歌 song.mp3", "l.txt")
+    app._drop(drop_event(app, f"{{{song}}} {{{lyr}}}"), "window")
+    assert app.song_var.get() == song and app.lyrics.get("1.0", "end-1c").startswith("ki mi no na ma e")
+    assert app.out_var.get() == str(Path(song).with_suffix(".ass")) and app.title_var.get() == "歌 song"
+    assert "Song: 歌 song.mp3. Lyrics: l.txt." in app.msg.cget("text")
+    song2, = make(app.tmp, "next.flac")
+    app.set_song(song2)  # the title follows the next song ...
+    assert app.title_var.get() == "next"
+    app.title_var.set("My own title")
+    app.set_song(song)  # ... until the user has typed their own
+    assert app.title_var.get() == "My own title"
+
+
+def test_a_wrong_file_on_a_box_gets_a_clear_message_and_changes_nothing(app):
+    song, lyr = make(app.tmp, "s.mp3", "l.txt")
+    app._drop(drop_event(app, f"{{{lyr}}}"), "song")
+    assert app.song_var.get() == "" and "needs an audio or video file" in app.msg.cget("text")
+    assert str(app.msg.cget("style")) == "Bad.TLabel"
+    app._drop(drop_event(app, f"{{{song}}} {{{lyr}}}"), "lyrics")
+    assert "one file at a time" in app.msg.cget("text") and app.lyrics.get("1.0", "end-1c") == ""
+
+
+def test_dropping_on_save_as_takes_a_folder_or_an_ass_name(app):
+    song, = make(app.tmp, "s.mp3")
+    folder = app.tmp / "target"
+    folder.mkdir()
+    app.set_song(song)
+    app._drop(drop_event(app, f"{{{folder}}}"), "output")
+    assert app.out_var.get() == str(folder / "s.ass")
+    app._drop(drop_event(app, "{C:/some where/mine.ass}"), "output")
+    assert app.out_var.get() == "C:/some where/mine.ass"
+    app.set_song(make(app.tmp, "t.mp3")[0])  # an output chosen by the user is not replaced by the next song
+    assert app.out_var.get() == "C:/some where/mine.ass"
+
+
+def test_a_model_dropped_anywhere_is_remembered(app):
+    model, = make(app.tmp, "m.pt")
+    app._drop(drop_event(app, f"{{{model}}}"), "window")
+    assert app.refiner_var.get() == model
+    assert store.load_settings(app.home).refiner_path == model
+
+
+def test_drops_are_ignored_while_busy(app):
+    song, = make(app.tmp, "s.mp3")
+    for mode in ("running", "preparing", "setup"):
+        app.mode = mode
+        assert app._drop(drop_event(app, f"{{{song}}}"), "window") == "refuse_drop"
+        assert app._drop_enter(types.SimpleNamespace(action="copy"), "song") == "refuse_drop"
+    assert app.song_var.get() == ""
+    app.mode = "idle"
+    assert app._drop_enter(types.SimpleNamespace(action="copy"), "song") == "copy"
+    assert app._drop_boxes["song"].cget("background") == gui.ACCENT  # the hover edge
+    app._drop_leave(types.SimpleNamespace(action="copy"), "song")
+    assert app._drop_boxes["song"].cget("background") != gui.ACCENT and app.intro.cget("text") == app.intro_text
+
+
+def test_dropped_lyrics_can_be_undone_with_one_ctrl_z(app):
+    app.lyrics.insert("1.0", "typed by hand")
+    app.lyrics.edit_separator()
+    lyr, = make(app.tmp, "l.txt")
+    app._drop(drop_event(app, f"{{{lyr}}}"), "lyrics")
+    assert app.lyrics.get("1.0", "end-1c").startswith("ki mi")
+    app.lyrics.edit_undo()  # one step back to what was typed
+    assert app.lyrics.get("1.0", "end-1c") == "typed by hand"
+    app.lyrics.edit_redo()
+    assert app.lyrics.get("1.0", "end-1c").startswith("ki mi")
+    app.clear_lyrics()
+    assert app.lyrics.get("1.0", "end-1c") == ""
+    app.lyrics.edit_undo()
+    assert app.lyrics.get("1.0", "end-1c").startswith("ki mi")
+
+
+def test_dropped_text_goes_into_the_lyrics(app):
+    app._drop(drop_event(app, "first line\r\nsecond line", "text"), "lyrics")
+    assert app.lyrics.get("1.0", "end-1c") == "first line\nsecond line"
+    app.lyrics.edit_undo()
+    assert app.lyrics.get("1.0", "end-1c") == ""
+    assert app.lyrics_hint.winfo_manager() == "place"  # the hint is back in the empty box
+
+
+def test_the_details_panel_keeps_lines_caps_them_and_follows_only_at_the_bottom(app, monkeypatch):
+    monkeypatch.setattr(gui, "LOG_LINES", 50)
+    app.root.deiconify()  # scrolling needs a window that is on screen
+    app._show_details(True)
+    app.root.update()
+    p = app.log_panel
+    app._handle(W.Msg("log", {"text": "from the engine", "level": "info", "t": time.time()}))
+    app._handle(W.Msg("log", {"text": "output.demo: careful", "level": "warning", "t": time.time(), "src": "logger"}))
+    text = p.contents()
+    assert "from the engine" in text and "WARNING: output.demo: careful" in text and text[2] == ":"
+    for i in range(200):
+        p.add(time.time(), "info", f"line {i}")
+    lines = p.contents().splitlines()
+    assert len(lines) == 50 and lines[-1].endswith("line 199") and "from the engine" not in p.contents()  # capped
+    p.text.yview_moveto(0.0)  # the reader scrolled up: new lines must not pull the view down
+    app.root.update()
+    top = p.text.yview()[0]
+    p.add(time.time(), "info", "late line")
+    app.root.update()
+    assert p.text.yview()[0] == top
+    p.text.yview_moveto(1.0)
+    p.add(time.time(), "info", "at the bottom")
+    app.root.update()
+    assert p.text.yview()[1] >= 0.999
+    p.add(time.time(), "error", "Traceback (most recent call last):\n  File x\nValueError: boom")
+    assert p.contents().rstrip().splitlines()[-1].strip() == "ValueError: boom"  # every line of a traceback is there
+    app.root.clipboard_clear()
+    p.copy()
+    assert app.root.clipboard_get() == p.contents()
+    assert str(p.text.cget("state")) == "disabled"  # read-only
+    app.root.withdraw()
+
+
+def test_toggling_details_mid_run_shows_the_earlier_lines_and_is_remembered(app):
+    app.mode = "running"
+    for i in range(5):
+        app._handle(W.Msg("log", {"text": f"step {i}", "level": "info", "t": time.time()}))
+    assert not app.log_panel.winfo_ismapped()
+    app.details_var.set(True)
+    app._toggle_details()
+    app.root.update_idletasks()
+    assert "step 0" in app.log_panel.contents() and app.log_panel.winfo_manager() == "grid"
+    assert store.load_settings(app.home).show_details is True
+    app.details_var.set(False)
+    app._toggle_details()
+    assert app.log_panel.winfo_manager() == "" and store.load_settings(app.home).show_details is False
+
+
+def test_a_failure_puts_the_whole_traceback_in_the_panel_and_opens_it_without_saving_the_choice(app):
+    app.mode = "running"
+    err = UserError("Something unexpected went wrong (ValueError: x).", "bug", "Traceback (most recent call last):\n  File a\nValueError: x")
+    app._on_failed(err)
+    assert "Traceback (most recent call last)" in app.log_panel.contents() and "ValueError: x" in app.log_panel.contents()
+    assert app.details_var.get() is True and app.log_panel.winfo_manager() == "grid"
+    assert store.load_settings(app.home).show_details is False  # opened for this error only
+
+
+def test_bar_follows_real_progress_and_never_goes_backwards(app):
+    app.mode = "running"
+    app._handle(W.Msg("stage", {"index": 3, "total": 5, "text": "Listening", "value": 0.10}))
+    app._handle(W.Msg("bar", {"value": 0.4, "stage": 3, "fraction": 0.5}))
+    assert float(app.bar["value"]) == 400 and app.pct == 40
+    app._handle(W.Msg("bar", {"value": 0.3, "stage": 3, "fraction": 0.3}))
+    assert float(app.bar["value"]) == 400
+    app._handle(W.Msg("bar", {"value": 1.0, "stage": 5, "fraction": 1.0}))
+    assert app.pct == 100
+
+
+def test_script_properties_are_remembered_except_the_title_and_other_settings_survive(app):
+    store.save_settings(store.Settings("gpu", "model.pt", "D:/music", False, update_details="keep me"), app.home)
+    app.settings = store.load_settings(app.home)
+    app.timing_var.set("Zed, Q")
+    app.prop_vars["original_script"].set("someone {x}")
+    app.title_var.set("a title")
+    app._save_settings()
+    data = json.loads(store.settings_path(app.home).read_text(encoding="utf-8"))
+    assert data["timing_by"] == "Zed, Q" and data["original_script"] == "someone {x}" and "title" not in data
+    assert data["last_dir"] == "D:/music" and data["update_details"] == ""  # the window's field is the truth for its own fields
+    app._remember_dir(str(app.tmp / "a" / "b.mp3"))
+    assert json.loads(store.settings_path(app.home).read_text(encoding="utf-8"))["timing_by"] == "Zed, Q"
+    app._toggle_details()  # replace(), not a positional rebuild: nothing else is reset
+    d2 = json.loads(store.settings_path(app.home).read_text(encoding="utf-8"))
+    assert d2["timing_by"] == "Zed, Q" and d2["last_dir"] == str(app.tmp / "a")
+
+
+def test_a_new_window_starts_with_the_remembered_properties_and_an_empty_title(root, tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    store.save_settings(store.Settings(timing_by="Me", synch_point="sp", show_details=True), home)
+    a = build(root, home, monkeypatch)
+    try:
+        assert a.timing_var.get() == "Me" and a.prop_vars["synch_point"].get() == "sp" and a.title_var.get() == ""
+        assert a.details_var.get() is True and a.log_panel.winfo_manager() == "grid"
+    finally:
+        close(a)
+    props = store.load_settings(home).script_props("t")
+    assert props.original_timing == "Me" and props.title == "t"
+
+
+def test_the_job_gets_the_properties_of_the_window(app, monkeypatch):
+    seen = {}
+    monkeypatch.setattr(app.bg, "start", lambda fn, job, name="": seen.setdefault("job", job))
+    app.refresh_status()
+    app.status.items["ffmpeg"].path = Path("ffmpeg.exe")
+    app.status.items["aligner"].path = Path("aligner")
+    monkeypatch.setattr(app, "refresh_status", lambda: app.status)
+    app._job_args = (Path("s.mp3"), Path("s.ass"))
+    app.title_var.set("T1")
+    app.timing_var.set("Me")
+    app._save_settings = lambda *a: None
+    app.settings = app._collect_settings()
+    app._launch(["ki mi"])
+    p = seen["job"].props
+    assert (p.title, p.original_timing, p.original_script) == ("T1", "Me", "")
+
+
+def test_properties_dialog_edits_the_same_variables(app):
+    app.root.deiconify()  # a dialog of a hidden window never becomes visible
+    dlg = gui.PropertiesDialog(app.root, app.prop_vars, app.px)
+    try:
+        assert set(dlg.entries) == {k for k, _, _ in gui.PROPS} and len(gui.PROPS) == 8
+        dlg.entries["timing_by"].insert(0, "typed in the dialog")
+        assert app.timing_var.get() == "typed in the dialog"
+    finally:
+        dlg.destroy()
+        app.root.withdraw()
+
+
+def test_everything_is_reachable_at_the_minimum_size(app):
+    app.root.deiconify()
+    try:
+        app.root.geometry(f"{app.px(680)}x{app.px(560)}")
+        app.song_var.set("C:/music/song.mp3")
+        app.details_var.set(True)
+        app._show_details(True)
+        app._show_result(W.Result(Path("C:/music/song.ass"), 32, 2, True, "cpu", ["Fine timing was not applied."], {}))
+        for _ in range(5):
+            app.root.update()
+        L, T = app.root.winfo_rootx(), app.root.winfo_rooty()
+        R, B = L + app.root.winfo_width(), T + app.root.winfo_height()
+        assert (app.root.winfo_width(), app.root.winfo_height()) == (app.px(680), app.px(560))
+        for w in (app.song_entry, app.lyrics, app.btn_open_lyrics, app.out_entry, app.title_entry, app.timing_entry, app.btn_props,
+                  app.btn_settings, app.btn_make, app.btn_cancel, app.bar, app.msg, app.details_check, app.btn_open, app.btn_folder,
+                  app.log_panel.btn_copy, app.log_panel.text):
+            assert w.winfo_rootx() + w.winfo_width() <= R + 1 and w.winfo_rooty() + w.winfo_height() <= B + 1, w
+    finally:
+        app.root.withdraw()

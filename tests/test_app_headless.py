@@ -143,3 +143,41 @@ def test_default_output_path_is_next_to_the_song():
     from kugiri.app.gui import default_output
 
     assert default_output(Path("C:/music/My Song.flac")) == Path("C:/music/My Song.ass")
+
+
+def test_script_properties_come_from_the_command_line(ready):
+    args = ["--song", str(ready.song), "--lyrics", str(ready.lyr), "--out", str(ready.out)]
+    assert H.main(args) == 0
+    p = ready.calls[0].props
+    assert p.title == "" and p.original_timing == "" and p.original_script == ""  # the engine names the title after the song
+    assert H.main(args + ["--overwrite", "--title", "My song", "--timing-by", "Zed, {Q}", "--updated-by", "me",
+                          "--update-details", "fixed", "--synch-point", "s", "--original-script", "o",
+                          "--original-translation", "t", "--original-editing", "e"]) == 0
+    p = ready.calls[1].props
+    assert (p.title, p.original_timing, p.updated_by, p.update_details) == ("My song", "Zed, {Q}", "me", "fixed")
+    assert (p.synch_point, p.original_script, p.original_translation, p.original_editing) == ("s", "o", "t", "e")
+
+
+def test_verbose_shows_the_details_and_plain_runs_do_not(ready, monkeypatch, capsys):
+    class Chatty:
+        def run(self, job, *, post, cancel):
+            post(W.Msg("log", {"text": "lyrics: 4 lines", "level": "info", "t": 0.0, "verbose": False}))
+            post(W.Msg("log", {"text": "Device: cpu", "level": "info", "t": 0.0, "verbose": True}))
+            post(W.Msg("log", {"text": "Step 2 of 5: x", "level": "info", "t": 0.0, "verbose": True, "step": True}))
+            post(W.Msg("log", {"text": "output.demo: a record", "level": "warning", "t": 0.0, "verbose": True, "src": "logger"}))
+            for v in (0.05, 0.2, 0.25, 0.9, 1.0):
+                post(W.Msg("bar", {"value": v, "stage": 3, "fraction": v}))
+            post(W.Msg("stage", {"index": 2, "total": 5, "text": "x"}))
+            job.out.write_text("ass", encoding="utf-8")
+            return W.Result(job.out, 4, 1, True, "cpu", [], {})
+
+    monkeypatch.setattr(H, "Engine", Chatty)
+    args = ["--song", str(ready.song), "--lyrics", str(ready.lyr), "--out", str(ready.out), "--overwrite"]
+    assert H.main(args) == 0
+    err = capsys.readouterr().err
+    assert "lyrics: 4 lines" in err and "Device: cpu" not in err and "progress" not in err and "a record" not in err
+    assert H.main(args + ["--verbose"]) == 0
+    err = capsys.readouterr().err
+    assert "lyrics: 4 lines" in err and "Device: cpu" in err and "WARNING: output.demo: a record" in err
+    assert err.count("Step 2 of 5") == 0 and "[2/5] x" in err  # the step is announced once
+    assert [ln.strip() for ln in err.splitlines() if "progress" in ln] == ["progress 5%", "progress 20%", "progress 90%", "progress 100%"]

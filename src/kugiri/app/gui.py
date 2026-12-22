@@ -15,9 +15,11 @@ import sys
 import time
 import tkinter as tk
 import tkinter.font as tkfont
+from dataclasses import replace
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
+from kugiri.app import dropping as DR
 from kugiri.app import lyrics as LY
 from kugiri.app import provision as PV
 from kugiri.app import refiner as RF
@@ -25,7 +27,7 @@ from kugiri.app import store
 from kugiri.app.download import human_bytes
 from kugiri.app.errors import UserError
 from kugiri.app.manifest import Manifest, ManifestError, load_manifest
-from kugiri.app.worker import CHECK_MEANING, Background, Engine, Job, Msg, Result
+from kugiri.app.worker import CHECK_SHORT, Background, Engine, Job, Msg, Result, log_line
 
 log = logging.getLogger("kugiri.app")
 
@@ -34,7 +36,21 @@ DEVICE_LABELS = {"auto": "Automatic (graphics card if there is one)", "gpu": "Gr
                  "cpu": "Processor (CPU), slower but always works"}
 MEDIA_TYPES = [("Audio and video", "*.mp3 *.flac *.wav *.m4a *.aac *.ogg *.opus *.wma *.mp4 *.mkv *.webm *.avi *.mov"),
                ("All files", "*.*")]
-GOOD, WARN, BAD, MUTED = "#1a7f37", "#9a6700", "#cf222e", "#6e7781"
+GOOD, WARN, BAD, MUTED, ACCENT = "#1a7f37", "#9a6700", "#cf222e", "#6e7781", "#0969da"
+INTRO = "Pick a song and its lyrics. Kugiri times every syllable and saves a file for video players and Aegisub."
+INTRO_DND = " You can drag files into this window."
+LYRICS_HINT = ("Paste one sung line per text line: romaji, kana or ordinary Japanese with kanji. Kanji are turned into "
+               "romaji and shown to you first, so you can fix wrong readings.")
+LOG_LINES = 2000  # the details panel keeps this many lines; older ones are dropped
+# the script properties of the .ass file: (settings name, label, what it is for); Title is not remembered
+PROPS = (("title", "Title", "Shown at the top of the file. Follows the song's name unless you type your own."),
+         ("original_script", "Original script", "Who wrote the lyrics or the script."),
+         ("original_translation", "Translation", "Who translated it."),
+         ("original_editing", "Editing", "Who edited it."),
+         ("timing_by", "Timing by", "Who timed it."),
+         ("synch_point", "Synch point", "The point of the video the timing is synchronised to."),
+         ("updated_by", "Updated by", "Who changed the file last."),
+         ("update_details", "Update details", "What was changed."))
 
 
 _fonts: dict[tuple[int, bool], tkfont.Font] = {}
@@ -60,6 +76,12 @@ def enable_hidpi() -> None:
             ctypes.windll.user32.SetProcessDPIAware()
         except Exception:
             pass
+
+
+def shorten(path: Path | str, n: int = 90) -> str:
+    """A long path with its middle left out (the whole path is in the details)."""
+    t = str(path)
+    return t if len(t) <= n else t[:12] + " … " + t[-(n - 15):]
 
 
 def default_output(song: Path) -> Path:
@@ -191,6 +213,154 @@ class LyricsPreview(tk.Toplevel):
 
 
 # --------------------------------------------------------------------------------------
+# Small widgets
+# --------------------------------------------------------------------------------------
+
+
+class DropBox(tk.Frame):
+    """A frame around an input that shows a coloured edge while a file is dragged over it."""
+
+    def __init__(self, parent: tk.Misc, bg: str, edge: int = 2):
+        super().__init__(parent, background=bg, padx=edge, pady=edge)
+        self._bg = bg
+
+    def hover(self, on: bool) -> None:
+        self.configure(background=ACCENT if on else self._bg)
+
+
+class LogPanel(ttk.Frame):
+    """Read-only, scrolling, time-stamped lines; keeps the last ``LOG_LINES``. It follows new lines only while the
+    reader is at the bottom, so scrolling up to read is not interrupted. Fed from the window's thread only."""
+
+    def __init__(self, parent: tk.Misc, px, bg: str):
+        super().__init__(parent)
+        self.columnconfigure(0, weight=1)
+        self.rowconfigure(1, weight=1)
+        head = ttk.Frame(self)
+        head.grid(row=0, column=0, columnspan=2, sticky="ew")
+        head.columnconfigure(0, weight=1)
+        ttk.Label(head, text="Details", font=F(10, True)).grid(row=0, column=0, sticky="w")
+        self.btn_copy = ttk.Button(head, text="Copy", style="Small.TButton", command=self.copy)
+        self.btn_copy.grid(row=0, column=1, sticky="e", pady=(0, px(2)))
+        self._mono = tkfont.Font(family=tkfont.nametofont("TkFixedFont").actual("family"), size=9)  # kept alive here
+        self.text = tk.Text(self, height=4, wrap="word", state="disabled", relief="solid", borderwidth=1, font=self._mono,
+                            background="#ffffff")
+        sb = ttk.Scrollbar(self, orient="vertical", command=self.text.yview)
+        self.text.configure(yscrollcommand=sb.set)
+        self.text.grid(row=1, column=0, sticky="nsew")
+        sb.grid(row=1, column=1, sticky="ns")
+        self.text.tag_configure("warning", foreground=WARN)
+        self.text.tag_configure("error", foreground=BAD)
+        self.text.tag_configure("stamp", foreground=MUTED)
+
+    def add(self, t: float, level: str, text: str) -> None:
+        """One entry (it may span lines, like a traceback); only the first line gets the time."""
+        first, *rest = log_line(t, level, text).rstrip().splitlines() or [""]
+        stamp = first[:8]
+        at_bottom = self.text.yview()[1] >= 0.999
+        self.text.configure(state="normal")
+        self.text.insert("end", stamp, "stamp")
+        self.text.insert("end", first[8:] + "\n", level if level in ("warning", "error") else "")
+        for ln in rest:
+            self.text.insert("end", "          " + ln + "\n", level if level in ("warning", "error") else "")
+        over = int(self.text.index("end-1c").split(".")[0]) - 1 - LOG_LINES
+        if over > 0:
+            self.text.delete("1.0", f"{over + 1}.0")
+        self.text.configure(state="disabled")
+        if at_bottom:
+            self.text.see("end")
+
+    def clear(self) -> None:
+        self.text.configure(state="normal")
+        self.text.delete("1.0", "end")
+        self.text.configure(state="disabled")
+
+    def contents(self) -> str:
+        return self.text.get("1.0", "end-1c")
+
+    def copy(self) -> None:
+        self.clipboard_clear()
+        self.clipboard_append(self.contents())
+
+
+class PropertiesDialog(tk.Toplevel):
+    """The script properties of the file (Aegisub: Subtitles > Properties). Edits the window's own variables, so
+    Title and Timing by are the same fields as on the main page."""
+
+    def __init__(self, parent: tk.Misc, variables: dict[str, tk.StringVar], px=lambda n: n):
+        super().__init__(parent)
+        self.title("Script properties")
+        self.transient(parent)
+        self.resizable(True, False)
+        self.minsize(px(520), px(200))
+        body = ttk.Frame(self, padding=(px(16), px(14), px(16), px(8)))
+        body.pack(fill="both", expand=True)
+        body.columnconfigure(1, weight=1)
+        ttk.Label(body, wraplength=px(560), justify="left", text=(
+            "These are written at the top of the file and show in Aegisub under Subtitles > Properties. "
+            "Empty ones are left out.")).grid(row=0, column=0, columnspan=2, sticky="w", pady=(0, px(8)))
+        self.entries: dict[str, ttk.Entry] = {}
+        for i, (key, label, hint) in enumerate(PROPS):
+            ttk.Label(body, text=label, font=F(10, True)).grid(row=1 + 2 * i, column=0, sticky="w", pady=(px(4), 0))
+            e = ttk.Entry(body, textvariable=variables[key])
+            e.grid(row=1 + 2 * i, column=1, sticky="ew", padx=(px(10), 0), pady=(px(4), 0))
+            ttk.Label(body, text=hint, style="Muted.TLabel", wraplength=px(420), justify="left").grid(
+                row=2 + 2 * i, column=1, sticky="w", padx=(px(10), 0))
+            self.entries[key] = e
+        foot = ttk.Frame(self, padding=(px(16), px(4), px(16), px(12)))
+        foot.pack(fill="x")
+        self.ok_btn = ttk.Button(foot, text="Close", command=self.destroy, default="active")
+        self.ok_btn.pack(side="right")
+        self.bind("<Escape>", lambda e: self.destroy())
+        self.bind("<Return>", lambda e: self.destroy())
+        self.wait_visibility()
+        self.grab_set()
+        self.entries["title"].focus_set()
+
+
+class SettingsDialog(tk.Toplevel):
+    """Where the work runs and which fine-timing model file to use. Edits the window's own variables."""
+
+    def __init__(self, parent: tk.Misc, device_var: tk.StringVar, refiner_var: tk.StringVar, bg: str, px=lambda n: n,
+                 on_device=None, on_choose=None, on_auto=None):
+        super().__init__(parent)
+        self.title("Settings")
+        self.transient(parent)
+        self.resizable(True, False)
+        self.minsize(px(560), px(150))
+        body = ttk.Frame(self, padding=(px(16), px(14), px(16), px(8)))
+        body.pack(fill="both", expand=True)
+        body.columnconfigure(1, weight=1)
+        ttk.Label(body, text="Run on:", font=F(10, True)).grid(row=0, column=0, sticky="w")
+        self.device_box = ttk.Combobox(body, state="readonly", textvariable=device_var, values=list(DEVICE_LABELS.values()),
+                                       width=40)
+        self.device_box.grid(row=0, column=1, columnspan=2, sticky="w", padx=px(10))
+        if on_device:
+            self.device_box.bind("<<ComboboxSelected>>", on_device)
+        ttk.Label(body, text="Fine-timing model file:", font=F(10, True)).grid(row=1, column=0, sticky="w", pady=(px(10), 0))
+        self.model_box = DropBox(body, bg, 1)
+        self.model_box.grid(row=1, column=1, sticky="ew", padx=px(10), pady=(px(10), 0))
+        self.model_box.columnconfigure(0, weight=1)
+        self.model_entry = ttk.Entry(self.model_box, textvariable=refiner_var)
+        self.model_entry.grid(row=0, column=0, sticky="ew")
+        rb = ttk.Frame(body)
+        rb.grid(row=1, column=2, pady=(px(10), 0))
+        ttk.Button(rb, text="Choose…", command=on_choose).pack(side="left")
+        ttk.Button(rb, text="Automatic", command=on_auto).pack(side="left", padx=(px(4), 0))
+        ttk.Label(body, text="Leave this on Automatic unless you were given a model file. You can also drop the .pt file "
+                             "on the box.", style="Muted.TLabel", wraplength=px(500), justify="left").grid(
+            row=2, column=1, columnspan=2, sticky="w", padx=px(10))
+        self.msg = ttk.Label(body, text="", wraplength=px(500), justify="left")
+        self.msg.grid(row=3, column=1, columnspan=2, sticky="w", padx=px(10), pady=(px(6), 0))
+        foot = ttk.Frame(self, padding=(px(16), px(4), px(16), px(12)))
+        foot.pack(fill="x")
+        ttk.Button(foot, text="Close", command=self.destroy, default="active").pack(side="right")
+        self.bind("<Escape>", lambda e: self.destroy())
+        self.wait_visibility()
+        self.grab_set()
+
+
+# --------------------------------------------------------------------------------------
 # Main window
 # --------------------------------------------------------------------------------------
 
@@ -213,6 +383,13 @@ class KugiriApp:
         self._last_lines: list[str] | None = None
         self._job_args: tuple[Path, Path] = (Path(), Path())
         self._auto_output = ""
+        self._auto_title = ""
+        self.intro_text = INTRO
+        self._top: tk.Misc = root  # the window file dialogs belong to (a settings dialog while it is open)
+        self._dialog_msg: ttk.Label | None = None
+        self.pct = 0
+        self.dnd = False  # drag and drop works (tkdnd loaded)
+        self._drop_boxes: dict[str, DropBox] = {}
         self.scale = max(1.0, root.winfo_fpixels("1i") / 96.0)
         root.title(TITLE)
         root.minsize(min(self.px(680), root.winfo_screenwidth() - 40), min(self.px(560), root.winfo_screenheight() - 100))
@@ -220,11 +397,12 @@ class KugiriApp:
         self._style()
         self._wrapped: list[tuple[ttk.Label, int]] = []
         self.setup_page = ttk.Frame(root, padding=self.px(18))
-        self.main_page = ttk.Frame(root, padding=self.px(16))
+        self.main_page = ttk.Frame(root, padding=self.px(12))
         self.main_page.bind("<Configure>", lambda e: self._rewrap(e.width))
         self.setup_page.bind("<Configure>", lambda e: self._rewrap(e.width))
         self._build_setup_page()
         self._build_main_page()
+        self._setup_dnd()
         root.protocol("WM_DELETE_WINDOW", self.on_close)
         root.bind("<Escape>", lambda e: self.cancel() if self.mode in ("setup", "running", "preparing") else None)
         root.after(100, self._poll)
@@ -244,13 +422,18 @@ class KugiriApp:
             f = tkfont.nametofont(name)
             f.configure(size=10)
         tkfont.nametofont("TkFixedFont").configure(size=10)
-        st.configure("Big.TButton", padding=(self.px(18), self.px(8)), font=F(11, True))
+        st.configure("Big.TButton", padding=(self.px(18), self.px(6)), font=F(11, True))
         st.configure("TButton", padding=(self.px(10), self.px(4)))
+        st.configure("Small.TButton", padding=(self.px(8), self.px(1)))
+        self._link_font = tkfont.Font(family=F(10).actual("family"), size=10, underline=True)  # kept: a style keeps no reference
+        st.configure("Link.TLabel", foreground=ACCENT, font=self._link_font)
+        st.map("Link.TLabel", foreground=[("disabled", MUTED)])
         st.configure("Title.TLabel", font=F(16, True))
         st.configure("Good.TLabel", foreground=GOOD)
         st.configure("Warn.TLabel", foreground=WARN)
         st.configure("Bad.TLabel", foreground=BAD)
         st.configure("Muted.TLabel", foreground=MUTED)
+        st.configure("Accent.TLabel", foreground=ACCENT, font=F(10, True))
 
     def _reg(self, label: ttk.Label, offset: int = 40) -> ttk.Label:
         """Keep ``label`` wrapped to the window's width (minus ``offset`` pixels of margin and columns)."""
@@ -397,66 +580,86 @@ class KugiriApp:
         f = self.main_page
         f.columnconfigure(1, weight=1)
         px = self.px
+        bg = self._page_bg()
         ttk.Label(f, text="Kugiri", style="Title.TLabel").grid(row=0, column=0, sticky="w")
-        self.banner = self._reg(ttk.Label(f, text="", style="Muted.TLabel", wraplength=px(560), justify="right"), 190)
-        self.banner.grid(row=0, column=1, columnspan=2, sticky="e")
-        self._reg(ttk.Label(f, text="Pick a song and its lyrics. Kugiri times every syllable and saves a file you can open in Aegisub.",
-                            wraplength=px(780))).grid(row=1, column=0, columnspan=3, sticky="w", pady=(0, px(10)))
+        self.banner = self._reg(ttk.Label(f, text="", style="Muted.TLabel", wraplength=px(400), justify="right"), 300)
+        self.banner.grid(row=0, column=1, sticky="e", padx=px(8))
+        self.btn_settings = ttk.Button(f, text="Settings…", command=self.edit_settings)
+        self.btn_settings.grid(row=0, column=2, sticky="ew")
+        self.intro = self._reg(ttk.Label(f, text=self.intro_text, wraplength=px(780)))
+        self.intro.grid(row=1, column=0, columnspan=3, sticky="w", pady=(0, px(8)))
         self.song_var, self.out_var = tk.StringVar(), tk.StringVar()
         ttk.Label(f, text="1. Song", font=F(10, True)).grid(row=2, column=0, sticky="w")
-        self.song_entry = ttk.Entry(f, textvariable=self.song_var)
-        self.song_entry.grid(row=2, column=1, sticky="ew", padx=px(8), pady=px(3))
+        song_box = DropBox(f, bg)
+        song_box.grid(row=2, column=1, sticky="ew", padx=px(6), pady=px(1))
+        song_box.columnconfigure(0, weight=1)
+        self.song_entry = ttk.Entry(song_box, textvariable=self.song_var)
+        self.song_entry.grid(row=0, column=0, sticky="ew")
         self.btn_song = ttk.Button(f, text="Choose song…", underline=7, command=self.choose_song)
         self.btn_song.grid(row=2, column=2, sticky="ew")
-        ttk.Label(f, text="Any audio or video file.", style="Muted.TLabel").grid(row=3, column=1, sticky="w", padx=px(8))
-        ttk.Label(f, text="2. Lyrics", font=F(10, True)).grid(row=4, column=0, sticky="nw", pady=(px(10), 0))
-        box = ttk.Frame(f)
-        box.grid(row=4, column=1, rowspan=2, sticky="nsew", padx=px(8), pady=(px(10), px(3)))
+        lab = ttk.Frame(f)
+        lab.grid(row=3, column=0, sticky="nw", pady=(px(6), 0))
+        ttk.Label(lab, text="2. Lyrics", font=F(10, True)).pack(anchor="w")
+        self.btn_clear = ttk.Label(lab, text="Clear", style="Link.TLabel", cursor="hand2")  # a link: it takes little room
+        self.btn_clear.pack(anchor="w", pady=(px(2), 0))
+        self.btn_clear.bind("<Button-1>", lambda e: self.clear_lyrics())
+        lyr_box = DropBox(f, bg)
+        lyr_box.grid(row=3, column=1, sticky="nsew", padx=px(6), pady=(px(6), px(1)))
+        lyr_box.rowconfigure(0, weight=1)
+        lyr_box.columnconfigure(0, weight=1)
+        box = ttk.Frame(lyr_box)
+        box.grid(row=0, column=0, sticky="nsew")
         box.rowconfigure(0, weight=1)
         box.columnconfigure(0, weight=1)
-        self.lyrics = tk.Text(box, height=10, wrap="word", undo=True, font=F(10), relief="solid", borderwidth=1)
+        self.lyrics = tk.Text(box, height=2, wrap="word", undo=True, font=F(10), relief="solid", borderwidth=1)
         sb = ttk.Scrollbar(box, orient="vertical", command=self.lyrics.yview)
         self.lyrics.configure(yscrollcommand=sb.set)
         self.lyrics.grid(row=0, column=0, sticky="nsew")
         sb.grid(row=0, column=1, sticky="ns")
         self.lyrics.bind("<Tab>", lambda e: (e.widget.tk_focusNext().focus(), "break")[1])
         self.lyrics.bind("<Shift-Tab>", lambda e: (e.widget.tk_focusPrev().focus(), "break")[1])
+        # the hint lives inside the empty lyrics box (it takes no room of its own and goes away with the first text)
+        self.lyrics_hint = tk.Label(self.lyrics, text=LYRICS_HINT, justify="left", anchor="nw", background="#ffffff",
+                                    foreground=MUTED, font=F(10), cursor="xterm")
+        self.lyrics_hint.place(x=px(4), y=px(2))
+        self.lyrics_hint.bind("<Button-1>", lambda e: self.lyrics.focus_set())
+        self.lyrics.bind("<Configure>", lambda e: self.lyrics_hint.configure(wraplength=max(px(120), e.width - px(12))), add="+")
+        self.lyrics.bind("<<Modified>>", self._lyrics_modified)
         self.btn_open_lyrics = ttk.Button(f, text="Open .txt file…", underline=0, command=self.open_lyrics_file)
-        self.btn_open_lyrics.grid(row=4, column=2, sticky="new", pady=(px(10), 0))
-        self.btn_clear = ttk.Button(f, text="Clear", command=lambda: self.lyrics.delete("1.0", "end"))
-        self.btn_clear.grid(row=5, column=2, sticky="new", pady=(px(4), 0))
-        self._reg(ttk.Label(f, text=("Paste one sung line per text line: romaji, kana or ordinary Japanese with kanji. Kanji are "
-                                     "turned into romaji and shown to you first, so you can fix wrong readings."),
-                            style="Muted.TLabel", wraplength=px(700)), 130).grid(row=6, column=1, columnspan=2, sticky="w", padx=px(8))
-        ttk.Label(f, text="3. Save as", font=F(10, True)).grid(row=7, column=0, sticky="w", pady=(px(10), 0))
-        self.out_entry = ttk.Entry(f, textvariable=self.out_var)
-        self.out_entry.grid(row=7, column=1, sticky="ew", padx=px(8), pady=(px(10), px(3)))
+        self.btn_open_lyrics.grid(row=3, column=2, sticky="new", pady=(px(6), 0))
+        ttk.Label(f, text="3. Save as", font=F(10, True)).grid(row=5, column=0, sticky="w", pady=(px(6), 0))
+        out_box = DropBox(f, bg)
+        out_box.grid(row=5, column=1, sticky="ew", padx=px(6), pady=(px(6), px(1)))
+        out_box.columnconfigure(0, weight=1)
+        self.out_entry = ttk.Entry(out_box, textvariable=self.out_var)
+        self.out_entry.grid(row=0, column=0, sticky="ew")
         self.btn_out = ttk.Button(f, text="Change…", command=self.choose_output)
-        self.btn_out.grid(row=7, column=2, sticky="ew", pady=(px(10), 0))
-        # settings
-        sf = ttk.LabelFrame(f, text="Settings", padding=px(8))
-        sf.grid(row=8, column=0, columnspan=3, sticky="ew", pady=(px(12), 0))
-        sf.columnconfigure(3, weight=1)
-        ttk.Label(sf, text="Run on:").grid(row=0, column=0, sticky="w")
+        self.btn_out.grid(row=5, column=2, sticky="ew", pady=(px(6), 0))
+        # script properties: the two that matter on the main page, the rest in a dialog
+        self.prop_vars = {k: tk.StringVar(value=getattr(self.settings, k, "")) for k, _, _ in PROPS}
+        self.title_var, self.timing_var = self.prop_vars["title"], self.prop_vars["timing_by"]
+        ttk.Label(f, text="File info", font=F(10, True)).grid(row=6, column=0, sticky="w", pady=(px(6), 0))
+        info = ttk.Frame(f)
+        info.grid(row=6, column=1, sticky="ew", padx=px(8), pady=(px(6), 0))
+        info.columnconfigure(1, weight=3)
+        info.columnconfigure(3, weight=2)
+        ttk.Label(info, text="Title").grid(row=0, column=0, sticky="w")
+        self.title_entry = ttk.Entry(info, textvariable=self.title_var, width=12)
+        self.title_entry.grid(row=0, column=1, sticky="ew", padx=(px(6), px(14)))
+        ttk.Label(info, text="Timing by").grid(row=0, column=2, sticky="w")
+        self.timing_entry = ttk.Entry(info, textvariable=self.timing_var, width=10)
+        self.timing_entry.grid(row=0, column=3, sticky="ew", padx=(px(6), 0))
+        self.btn_props = ttk.Button(f, text="Script properties…", command=self.edit_properties)
+        self.btn_props.grid(row=6, column=2, sticky="ew", pady=(px(6), 0))
+        for w in (self.title_entry, self.timing_entry):
+            w.bind("<FocusOut>", self._remember)
+        # settings live in a dialog (device, model file); their variables belong to the window
         self.device_var = tk.StringVar(value=DEVICE_LABELS[self.settings.device])
-        self.device_box = ttk.Combobox(sf, state="readonly", textvariable=self.device_var, values=list(DEVICE_LABELS.values()),
-                                       width=40)
-        self.device_box.grid(row=0, column=1, columnspan=2, sticky="w", padx=px(8))
-        self.device_box.bind("<<ComboboxSelected>>", self._save_settings)
-        ttk.Label(sf, text="Fine-timing model file:").grid(row=1, column=0, sticky="w", pady=(px(6), 0))
         self.refiner_var = tk.StringVar(value=self.settings.refiner_path)
-        self.refiner_entry = ttk.Entry(sf, textvariable=self.refiner_var)
-        self.refiner_entry.grid(row=1, column=1, columnspan=3, sticky="ew", padx=px(8), pady=(px(6), 0))
-        self.refiner_entry.bind("<FocusOut>", self._save_settings)
-        rb = ttk.Frame(sf)
-        rb.grid(row=1, column=4, pady=(px(6), 0))
-        ttk.Button(rb, text="Choose…", command=self.choose_refiner).pack(side="left")
-        ttk.Button(rb, text="Automatic", command=self.reset_refiner).pack(side="left", padx=(px(4), 0))
-        ttk.Label(sf, text="Leave this on Automatic unless you were given a model file.", style="Muted.TLabel").grid(
-            row=2, column=1, columnspan=4, sticky="w", padx=px(8))
+        self._drop_boxes = {"song": song_box, "lyrics": lyr_box, "output": out_box}
         # go
         go = ttk.Frame(f)
-        go.grid(row=9, column=0, columnspan=3, sticky="ew", pady=(px(14), 0))
+        go.grid(row=7, column=0, columnspan=3, sticky="ew", pady=(px(8), 0))
         go.columnconfigure(2, weight=1)
         self.btn_make = ttk.Button(go, text="Make karaoke", style="Big.TButton", underline=0, command=self.start, default="active")
         self.btn_make.grid(row=0, column=0)
@@ -466,24 +669,35 @@ class KugiriApp:
         self.step_label = ttk.Label(go, text="", font=F(10, True))
         self.step_label.grid(row=0, column=2, sticky="w", padx=px(14))
         self.bar = ttk.Progressbar(f, maximum=1000)
-        self.bar.grid(row=10, column=0, columnspan=3, sticky="ew", pady=(px(8), 0))
-        self.msg = self._reg(ttk.Label(f, text="", wraplength=px(780), justify="left"))
-        self.msg.grid(row=11, column=0, columnspan=3, sticky="w", pady=(px(6), 0))
+        self.bar.grid(row=8, column=0, columnspan=3, sticky="ew", pady=(px(6), 0))
+        self.msg = self._reg(ttk.Label(f, text="", wraplength=px(500), justify="left"), 170)
+        self.msg.grid(row=9, column=0, columnspan=2, sticky="w", pady=(px(4), 0))
+        self.details_var = tk.BooleanVar(value=self.settings.show_details)
+        self.details_check = ttk.Checkbutton(f, text="Show details", variable=self.details_var, command=self._toggle_details)
+        self.details_check.grid(row=9, column=2, sticky="e", pady=(px(4), 0))
         self.result_box = ttk.Frame(f)
-        self.result_box.grid(row=12, column=0, columnspan=3, sticky="ew")
+        self.result_box.grid(row=10, column=0, columnspan=3, sticky="ew")
         self.result_box.columnconfigure(0, weight=1)
-        self.detail = tk.Text(f, height=4, wrap="word", state="disabled", relief="flat", background=self._detail_bg(),
-                              font=F(9))
-        f.rowconfigure(4, weight=1)
-        f.rowconfigure(5, weight=0)
-        for w in (self.btn_song, self.btn_open_lyrics, self.btn_out, self.btn_make, self.btn_cancel, self.btn_clear):
+        self.log_panel = LogPanel(f, px, bg)
+        f.rowconfigure(3, weight=1, minsize=px(40))
+        self._show_details(self.details_var.get())
+        self._lyrics_modified()
+        for w in (self.btn_song, self.btn_open_lyrics, self.btn_out, self.btn_make, self.btn_cancel,
+                  self.btn_props, self.btn_settings):
             w.bind("<Return>", lambda e: e.widget.invoke())
         self.root.bind("<Alt-s>", lambda e: self.btn_song.invoke())
         self.root.bind("<Alt-o>", lambda e: self.btn_open_lyrics.invoke())
         self.root.bind("<Alt-m>", lambda e: self.btn_make.invoke())
         self.root.bind("<Control-Return>", lambda e: self.btn_make.invoke())
 
-    def _detail_bg(self) -> str:
+    def _lyrics_modified(self, _e=None) -> None:
+        self.lyrics.edit_modified(False)
+        if self.lyrics.get("1.0", "end-1c"):
+            self.lyrics_hint.place_forget()
+        else:
+            self.lyrics_hint.place(x=self.px(4), y=self.px(2))
+
+    def _page_bg(self) -> str:
         return ttk.Style().lookup("TFrame", "background") or "#f0f0f0"
 
     def _refresh_banner(self) -> None:
@@ -501,14 +715,62 @@ class KugiriApp:
         v = self.device_var.get()
         return next((k for k, lab in DEVICE_LABELS.items() if lab == v), "auto")
 
+    def _collect_settings(self) -> store.Settings:
+        """The settings as the window shows them now (every field the window does not own stays as it was)."""
+        props = {k: v.get().strip() for k, v in self.prop_vars.items() if k != "title"}  # the title is not remembered
+        return replace(self.settings, device=self._device_key(), refiner_path=self.refiner_var.get().strip(),
+                       **props).normalised()
+
     def _save_settings(self, _e=None) -> None:
-        self.settings = store.Settings(self._device_key(), self.refiner_var.get().strip(), self.settings.last_dir)
+        self.settings = self._collect_settings()
         store.save_settings(self.settings, self.home)
         self.refresh_status()
         self._refresh_banner()
 
+    def _remember(self, _e=None) -> None:
+        """Save the remembered script properties (cheap: no check of the downloads)."""
+        self.settings = self._collect_settings()
+        store.save_settings(self.settings, self.home)
+
+    def _toggle_details(self) -> None:
+        on = self.details_var.get()
+        self._show_details(on)
+        self.settings = replace(self.settings, show_details=on)
+        store.save_settings(self.settings, self.home)
+
+    def _show_details(self, on: bool) -> None:
+        """Show or hide the details panel (the lines stay either way)."""
+        self.details_var.set(on)
+        if on:
+            self.log_panel.grid(row=11, column=0, columnspan=3, sticky="nsew", pady=(self.px(6), 0))
+            self.main_page.rowconfigure(11, weight=1, minsize=self.px(56))
+        else:
+            self.log_panel.grid_remove()
+            self.main_page.rowconfigure(11, weight=0, minsize=0)
+
+    def _log(self, text: str, level: str = "info") -> None:
+        self.log_panel.add(time.time(), level, text)
+
+    def edit_properties(self) -> None:
+        dlg = PropertiesDialog(self.root, self.prop_vars, self.px)
+        self.root.wait_window(dlg)
+        self._remember()
+
+    def edit_settings(self) -> None:
+        dlg = SettingsDialog(self.root, self.device_var, self.refiner_var, self._page_bg(), self.px, self._save_settings,
+                             self.choose_refiner, self.reset_refiner)
+        dlg.model_entry.bind("<FocusOut>", self._save_settings)
+        self._top, self._dialog_msg, self._drop_boxes["model"] = dlg, dlg.msg, dlg.model_box
+        if self.dnd:
+            self._register_drop(dlg.model_box, "model")
+            self._register_drop(dlg.model_entry, "model")
+        self.root.wait_window(dlg)
+        self._top, self._dialog_msg = self.root, None
+        self._drop_boxes.pop("model", None)
+        self._save_settings()
+
     def choose_refiner(self) -> None:
-        p = filedialog.askopenfilename(parent=self.root, title="Fine-timing model file",
+        p = filedialog.askopenfilename(parent=self._top, title="Fine-timing model file",
                                        filetypes=[("Model file", "*.pt"), ("All files", "*.*")])
         if p:
             self.refiner_var.set(p)
@@ -534,10 +796,28 @@ class KugiriApp:
         if not self.out_var.get() or self.out_var.get() == self._auto_output:
             self._auto_output = str(default_output(p))
             self.out_var.set(self._auto_output)
+        if not self.title_var.get().strip() or self.title_var.get() == self._auto_title:  # not one the user typed
+            self._auto_title = p.stem
+            self.title_var.set(self._auto_title)
 
     def set_lyrics(self, text: str) -> None:
+        """Replace the lyrics. Ctrl+Z brings back what was there (the delete and the insert are one undo step)."""
+        box = self.lyrics
+        box.configure(autoseparators=False)
+        try:
+            box.edit_separator()
+            box.delete("1.0", "end")
+            box.insert("1.0", text)
+            box.edit_separator()
+        finally:
+            box.configure(autoseparators=True)
+
+    def clear_lyrics(self) -> None:
+        if self.mode != "idle":
+            return
+        self.lyrics.edit_separator()
         self.lyrics.delete("1.0", "end")
-        self.lyrics.insert("1.0", text)
+        self.lyrics.edit_separator()
 
     def set_output(self, path: str | Path) -> None:
         self.out_var.set(str(path))
@@ -567,12 +847,133 @@ class KugiriApp:
         if p:
             self.out_var.set(p)
 
+    # ---- drag and drop ----
+
+    def _setup_dnd(self) -> None:
+        """Let files be dropped on the window and on each input. Without tkdnd the window works as before."""
+        try:
+            from tkinterdnd2 import DND_FILES, DND_TEXT, TkinterDnD
+
+            TkinterDnD._require(self.root)  # loads tkdnd into this Tk (a plain Tk() is enough)
+        except Exception as e:  # the package is missing or tkdnd cannot load
+            log.info("Drag and drop is not available (%s: %s); files can still be chosen with the buttons.",
+                     type(e).__name__, e)
+            return
+        self._dnd_files, self._dnd_text = DND_FILES, DND_TEXT
+        try:
+            for target, widgets in {"window": [self.main_page], "song": [self._drop_boxes["song"], self.song_entry],
+                                    "lyrics": [self._drop_boxes["lyrics"], self.lyrics],
+                                    "output": [self._drop_boxes["output"], self.out_entry]}.items():
+                for w in widgets:
+                    self._register_drop(w, target)
+        except Exception as e:
+            log.info("Drag and drop could not be set up (%s: %s).", type(e).__name__, e)
+            return
+        self.dnd = True
+        self.intro_text = INTRO + INTRO_DND
+        self._set(self.intro, self.intro_text)
+
+    def _register_drop(self, w: tk.Misc, target: str) -> None:
+        """Make ``w`` accept files (the lyrics box also text) as ``target`` (see :mod:`kugiri.app.dropping`)."""
+        w.drop_target_register(*((self._dnd_files, self._dnd_text) if w is self.lyrics else (self._dnd_files,)))
+        w.dnd_bind("<<DropEnter>>", lambda e, t=target: self._drop_enter(e, t))
+        w.dnd_bind("<<DropLeave>>", lambda e, t=target: self._drop_leave(e, t))
+        w.dnd_bind("<<Drop>>", lambda e, t=target: self._drop(e, t))
+
+    def _hover(self, where: str | None) -> None:
+        """Show what a drop would do: a coloured edge on the box under the mouse, and a line of help on top."""
+        for t, box in self._drop_boxes.items():
+            box.hover(t == where)
+        if where is None:
+            self._set(self.intro, self.intro_text)
+        elif where == "window":
+            self._set(self.intro, DR.WINDOW_HELP, "Accent.TLabel")
+        else:
+            self._set(self.intro, DR.HOVER[where], "Accent.TLabel")
+
+    def _drop_enter(self, e, target: str):
+        if self.mode != "idle":
+            return "refuse_drop"
+        self._hover(target)
+        return e.action
+
+    def _drop_leave(self, e, target: str):
+        self._hover(None)
+        return e.action
+
+    def _drop(self, e, target: str):
+        self._hover(None)
+        if self.mode != "idle":
+            self._log("Something was dropped on the window while Kugiri was busy. It was ignored.", "warning")
+            return "refuse_drop"
+        try:
+            if e.type == self._dnd_text:
+                self._drop_text(e)
+            else:
+                paths = list(self.root.tk.splitlist(e.data))  # handles {names with spaces} and any characters
+                self.apply_drop(DR.plan_drop(paths, None if target == "window" else target,
+                                             current_output=self.out_var.get(), song=self.song_var.get()))
+        except Exception as ex:  # a bad drop must never take the window down
+            log.exception("drop failed")
+            self._error(f"That drop did not work ({type(ex).__name__}: {ex}).")
+        return e.action
+
+    def _drop_text(self, e) -> None:
+        """Dropped text (not files) goes into the lyrics where it was dropped; Ctrl+Z takes it out again."""
+        text = str(e.data).replace("\r\n", "\n")
+        if not text.strip():
+            return
+        box = self.lyrics
+        try:
+            at = box.index(f"@{int(e.x_root) - box.winfo_rootx()},{int(e.y_root) - box.winfo_rooty()}")
+        except tk.TclError:
+            at = "end-1c"
+        box.edit_separator()
+        box.insert(at, text)
+        box.edit_separator()
+        self._clear_result()
+        self._set(self.msg, "Lyrics: text added.", "Good.TLabel")
+
+    def apply_drop(self, plan: DR.DropPlan) -> None:
+        """Carry out a :func:`~kugiri.app.dropping.plan_drop` plan; the message area says what happened."""
+        problems = [plan.message] if plan.message else []
+        got = DR.DropPlan(message="")
+        if plan.song is not None:
+            self.set_song(plan.song)
+            self._remember_dir(plan.song)
+            got.song = plan.song
+        if plan.lyrics is not None:
+            try:
+                if Path(plan.lyrics).stat().st_size > 2_000_000:
+                    raise ValueError("it is too large to be a lyrics file")
+                self.set_lyrics(LY.read_text_file(plan.lyrics))
+                got.lyrics = plan.lyrics
+            except (OSError, ValueError) as ex:
+                problems.append(f'"{Path(plan.lyrics).name}" could not be read as lyrics: {ex}')
+        if plan.model is not None:
+            self.refiner_var.set(plan.model)
+            self._save_settings()
+            got.model = plan.model
+        if plan.output is not None:
+            self.set_output(plan.output)
+            got.output = plan.output
+        if got.used:
+            self._clear_result()
+        taken = DR.summary(got)
+        self._log(f"Dropped: {taken or 'nothing used'}" + ("".join(" " + p for p in problems)),
+                  "warning" if problems else "info")
+        text = " ".join([taken, *problems]) if got.used else (" ".join(problems) or "Nothing usable was dropped.")
+        style = ("Warn.TLabel" if problems else "Good.TLabel") if got.used else "Bad.TLabel"
+        for label in (self.msg, self._dialog_msg):  # the dialog, if one is open, shows it too
+            if label is not None:
+                self._set(label, text, style)
+
     # ---- running ----
 
     def _lock(self, busy: bool) -> None:
         state = ["disabled"] if busy else ["!disabled"]
         for w in (self.btn_song, self.btn_open_lyrics, self.btn_out, self.btn_make, self.btn_clear, self.song_entry,
-                  self.out_entry, self.device_box, self.refiner_entry):
+                  self.out_entry, self.title_entry, self.timing_entry, self.btn_props, self.btn_settings):
             w.state(state)
         self.lyrics.configure(state="disabled" if busy else "normal")
         self.btn_cancel.state(["!disabled"] if busy else ["disabled"])
@@ -617,7 +1018,13 @@ class KugiriApp:
         self._retry_device = device_override
         self.mode = "preparing"
         self._lock(True)
+        self._remember()
+        if device_override is None:  # a retry on the CPU keeps the lines of the failed try
+            self.log_panel.clear()
+        self._log(f"Starting: {song.name}" + (f" (again, on {device_override})" if device_override else ""))
         self.bar.configure(value=0)
+        self.pct = 0
+        self.last_stage = ""
         self._set(self.msg, "", "TLabel")
         self.t_start = time.monotonic()
         self._job_args = (song, out)
@@ -632,6 +1039,9 @@ class KugiriApp:
     def _on_prepared(self, prepared: LY.PreparedLyrics) -> None:
         self.root.configure(cursor="")
         lines = prepared.sung
+        c = prepared.counts()
+        self._log(f"Lyrics: {len(lines)} lines to time; {c['converted']} converted from Japanese, {c['removed']} left out, "
+                  f"{c['cleaned']} tidied, {prepared.blank} blank")
         if prepared.needs_review:
             lines = self.review_lyrics(prepared)
             if lines is None:
@@ -651,7 +1061,8 @@ class KugiriApp:
             self._finish_idle("Setup is not finished. Restart Kugiri to download the missing files.", error=True)
             return
         device = self._retry_device or self.settings.device
-        job = Job(song, lines, out, ff, al, device, st.refiner.path, st.refiner.note)
+        job = Job(song, lines, out, ff, al, device, st.refiner.path, st.refiner.note,
+                  self.settings.script_props(self.title_var.get().strip()))
         self.mode = "running"
         self.t_start = time.monotonic()
         self.bar.configure(value=0)
@@ -677,35 +1088,20 @@ class KugiriApp:
     def _clear_result(self) -> None:
         for w in self.result_box.winfo_children():
             w.destroy()
-        self.detail.configure(state="normal")
-        self.detail.delete("1.0", "end")
-        self.detail.configure(state="disabled")
-        self.detail.grid_remove()
         self.result = None
 
     def _show_result(self, r: Result) -> None:
         self.result = r
         self._finish_idle()
         self.bar.configure(value=1000)
-        self._set(self.msg, "Done. " + r.summary(), "Good.TLabel")
+        fine = "Fine timing used." if r.refined else "Fine timing not used (first stage only)."
+        self._set(self.msg, f"Done. {r.summary()} {fine}", "Good.TLabel")
         px = self.px
         box = self.result_box
-        self._reg(ttk.Label(box, text=f"Saved: {r.out}", wraplength=px(780))).grid(row=0, column=0, sticky="w", pady=(px(4), 0))
-        row = 1
-        if r.check:
-            self._reg(ttk.Label(box, text=CHECK_MEANING, wraplength=px(780), justify="left")).grid(
-                row=row, column=0, sticky="w", pady=(px(4), 0))
-            row += 1
-        ttk.Label(box, text="Fine timing: " + ("used." if r.refined else "not used (first stage only)."),
-                  style="Muted.TLabel").grid(row=row, column=0, sticky="w", pady=(px(4), 0))
-        row += 1
-        for n in r.notes:
-            self._reg(ttk.Label(box, text=n, wraplength=px(780), justify="left",
-                                style="Bad.TLabel" if r.mismatch and "match" in n else "Warn.TLabel")).grid(
-                row=row, column=0, sticky="w", pady=(px(2), 0))
-            row += 1
+        self._reg(ttk.Label(box, text=f"Saved: {shorten(r.out)}", wraplength=px(780), justify="left")).grid(
+            row=0, column=0, sticky="w", pady=(px(2), 0))
         bf = ttk.Frame(box)
-        bf.grid(row=row, column=0, sticky="w", pady=(px(8), 0))
+        bf.grid(row=1, column=0, sticky="w", pady=(px(2), 0))
         b1 = ttk.Button(bf, text="Open the file", command=lambda: self._safe(open_path, r.out))
         b2 = ttk.Button(bf, text="Show in folder", command=lambda: self._safe(show_in_folder, r.out))
         b1.pack(side="left")
@@ -713,6 +1109,16 @@ class KugiriApp:
         for b in (b1, b2):
             b.bind("<Return>", lambda e: e.widget.invoke())
         self.btn_open, self.btn_folder = b1, b2
+        row = 2
+        if r.check:
+            self._reg(ttk.Label(box, text=CHECK_SHORT, wraplength=px(780), justify="left", style="Muted.TLabel")).grid(
+                row=row, column=0, sticky="w", pady=(px(2), 0))
+            row += 1
+        for n in r.notes:
+            self._reg(ttk.Label(box, text=n, wraplength=px(780), justify="left",
+                                style="Bad.TLabel" if r.mismatch and "match" in n else "Warn.TLabel")).grid(
+                row=row, column=0, sticky="w", pady=(px(2), 0))
+            row += 1
 
     def _safe(self, fn, path: Path) -> None:
         try:
@@ -727,18 +1133,15 @@ class KugiriApp:
             self._on_setup_done(PV.SetupResult({"aligner": err}))
             return
         self._finish_idle(str(err), error=True)
+        self._log(str(err), "error")
+        if err.detail:
+            self._log(err.detail.strip(), "error")  # the whole traceback, not a cut-off
         if err.kind == "gpu" and was_job:
             self.engine.drop_models()
             if messagebox.askyesno(TITLE, f"{err}\n\nTry again now with the processor (CPU)?", parent=self.root):
                 self.root.after(50, lambda: self.start("cpu"))
         elif err.detail:
-            self._append_detail(err.detail)
-
-    def _append_detail(self, text: str) -> None:
-        self.detail.configure(state="normal")
-        self.detail.insert("end", text.strip()[-1200:] + "\n")
-        self.detail.configure(state="disabled")
-        self.detail.grid(row=13, column=0, columnspan=3, sticky="ew", pady=(self.px(6), 0))
+            self._show_details(True)  # open for this error only: the saved choice is the checkbox's own
 
     # ---- queue ----
 
@@ -749,7 +1152,7 @@ class KugiriApp:
             if self.mode == "running":
                 secs = int(time.monotonic() - self.t_start)
                 if self.last_stage:
-                    self._set(self.step_label, f"{self.last_stage}  ({secs // 60}:{secs % 60:02d})")
+                    self._set(self.step_label, f"{self.last_stage}  ({secs // 60}:{secs % 60:02d})  {self.pct}%")
         finally:
             self.root.after(100, self._poll)
 
@@ -759,9 +1162,13 @@ class KugiriApp:
             self._on_setup_progress(m)
         elif k == "stage":
             self.last_stage = f"Step {m['index']} of {m['total']}: {m['text']}"
-            self.bar.configure(value=int(1000 * (m["index"] - 1) / m["total"]))
+            self._set_bar(m.get("value", (m["index"] - 1) / m["total"]))
+        elif k == "bar":
+            self._set_bar(m["value"])
         elif k == "log":
-            log.info(m["text"])
+            if m.get("src") != "logger":  # records of the kugiri loggers already reach the log file
+                log.info(m["text"])
+            self.log_panel.add(m.get("t") or time.time(), m.get("level", "info"), m["text"])
         elif k == "done":
             res = m["result"]
             if isinstance(res, PV.SetupResult):
@@ -781,7 +1188,15 @@ class KugiriApp:
             else:
                 self._finish_idle("Cancelled. Nothing was saved.")
 
+    def _set_bar(self, value: float) -> None:
+        """The bar follows the real work (never backwards within a run)."""
+        v = int(1000 * min(1.0, max(0.0, value)))
+        if v >= float(self.bar["value"]) or self.mode != "running":
+            self.bar.configure(value=v)
+            self.pct = v // 10
+
     def on_close(self) -> None:
+        self._remember()
         if self.bg.running and self.mode in ("running", "preparing"):
             if not messagebox.askyesno(TITLE, "A song is still being timed. Quit anyway?", parent=self.root, default="no"):
                 return
