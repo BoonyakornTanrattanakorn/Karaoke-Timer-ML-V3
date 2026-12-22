@@ -45,7 +45,8 @@ step shows nothing in between for a song under 8 minutes, the speech model then 
 **Lyrics.** One sung line per text line. Romaji and English are used as they are. Ordinary Japanese lyrics (kanji and
 kana) are turned into romaji for you, and the result is shown **before** anything is timed, because readings of kanji in
 songs are often not the dictionary readings: please read it and fix what is wrong. Section tags such as `[Chorus]`,
-time stamps such as `[01:23.45]`, music symbols and blank lines are removed, and the preview shows what was removed.
+time stamps such as `[01:23.45]`, symbols, emoji, text faces, invisible filler characters and blank lines are removed,
+and the preview shows what was removed. (Some symbols count as letters, and the timing model could not read a syllable next to one.)
 
 **Your files** are in `%LOCALAPPDATA%\Kugiri` (set `KUGIRI_APP_HOME` to use another folder; delete the folder to remove
 everything it downloaded). If something goes wrong the window says what, and details are in `kugiri-app.log` there.

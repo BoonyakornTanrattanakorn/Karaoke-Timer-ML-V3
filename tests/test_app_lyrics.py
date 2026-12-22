@@ -3,7 +3,9 @@
 import pytest
 
 from kugiri.app import lyrics as LY
+from kugiri.data.mora import line_to_mora
 from kugiri.output import syllabify as SY
+from kugiri.types import Line, Syllable
 
 
 class Fake:
@@ -80,6 +82,48 @@ def test_nothing_is_dropped_silently():
     kinds = [ln.kind for ln in p.lines]
     assert kinds == ["removed", "converted", "cleaned", "removed"] and p.blank == 1
     assert p.counts() == {"plain": 0, "cleaned": 1, "converted": 1, "removed": 2}
+
+
+@pytest.mark.parametrize("raw,sung", [
+    ('"warui ko" doa akanai ✖\ufe0e✖\ufe0e', '"warui ko" doa akanai'),
+    ("mero ga aru \U0001336f⊹₊⟡⋆", "mero ga aru"),  # a hieroglyph is a "letter" to Unicode
+    ("guro ga aru ´ཀ`", "guro ga aru"), ("ko \U000169b9\U000169b9", "ko"), ("ne ⇪\u20db", "ne"),
+    (">>ichi ichi", "ichi ichi"), ("★ai★", "ai"), ("love 😍👩\u200d❤\ufe0f\u200d👨 you", "love you"),
+    ("kimi (´・ω・`)", "kimi"), ("(^o^)/ yatta", "yatta"), ("ʕ•ᴥ•ʔ hai", "hai"),
+    ("(yeah ♡)", "(yeah)"), ("(♡ yeah) oh", "(yeah) oh"),
+    ("hi\uffa0\uffa0to\uffa0\uffa0tsu", "hi to tsu"),
+    ("𝓈𝒶𝓎ℴ ⓛⓞⓥⓔ ꜱᴀʏᴏ", "sayo love sayo"),
+])
+def test_decoration_is_taken_out_and_noted(raw, sung):
+    ln = prep(raw).lines[0]
+    assert (ln.text, ln.kind) == (sung, "cleaned") and ln.note
+
+
+@pytest.mark.parametrize("raw", ["⸜(｡˃ ᵕ", "⸜(｡˃ ᵕ ˂ )⸝♡", "\U0001336f⊹₊⟡⋆" * 4, "(T_T)", "\uffa0\uffa0♡", "🎵🎶"])
+def test_lines_of_decoration_only_are_left_out(raw):
+    assert prep(raw).lines[0].kind == "removed"
+
+
+@pytest.mark.parametrize("line", ["wa...! n'?", "f**k 1+1=2 #1", "kimi~", "café l’amour d`or", "ki-mi / boku", "“ai” (oh, oh)",
+                                  "¿que? $100 & 50%", "привет", "사랑해", "สวัสดี", "tōkyō"])
+def test_sung_text_and_ordinary_punctuation_are_kept(line):
+    ln = prep(line).lines[0]
+    assert ln.text == line and ln.kind == "plain"
+
+
+def test_a_bracket_inside_a_line_is_asked_about():
+    p = prep("otona no heya ni wa [xxx]\nki mi")
+    assert p.sung[0].endswith("[xxx]") and "[xxx]" in p.lines[0].warn and p.needs_review and not p.lines[1].warn
+
+
+def test_taking_decoration_out_does_not_change_the_syllables():
+    raw = ["sayonara mero ga aru \U0001336f⊹₊⟡⋆", "aa natte mi\uffa0\uffa0ta i", "na ra\uffa0guro ru ´ཀ`", ">>ichi ichi, ichi"]
+    mora = lambda lines: [[u.mora for u in us] for us in SY.split_lyrics(lines)]
+    sung = prep("\n".join(raw)).sung
+    assert mora(raw) == mora(sung)
+    # and the timing model can now read every one of them (it could not read "ru \U0001336f")
+    read = lambda lines: [g.ok for us in SY.split_lyrics(lines) for g in line_to_mora(Line(0, 0, 0, "", "", [Syllable(u.text, 0, 0) for u in us]))]
+    assert not all(read(raw)) and all(read(sung))
 
 
 # ------------------------------------------------------------------ conversion

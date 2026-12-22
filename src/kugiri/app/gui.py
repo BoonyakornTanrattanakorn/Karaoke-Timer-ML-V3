@@ -137,9 +137,9 @@ class LyricsPreview(tk.Toplevel):
         self.summary = ttk.Label(head, text=("; ".join(bits) + "." if bits else ""), wraplength=px(840))
         self.summary.pack(anchor="w", pady=(2, 2))
         ttk.Label(head, wraplength=px(840), text=(
-            "The computer guesses how kanji are read, and songs often read them differently. Please read the right-hand "
-            "column and fix any line that is wrong (type it in romaji, the way it is sung). Words in CAPITAL LETTERS "
-            "are treated as English. A line you empty is skipped.")).pack(anchor="w")
+            ("The computer guesses how kanji are read, and songs often read them differently. " if c["converted"] else "")
+            + "Please read the right-hand column and fix any line that is wrong (type it in romaji, the way it is sung). "
+            "Words in CAPITAL LETTERS are treated as English. A line you empty is skipped.")).pack(anchor="w")
         body = ttk.Frame(self)
         body.pack(fill="both", expand=True, padx=px(14), pady=px(6))
         canvas = tk.Canvas(body, highlightthickness=0, background=self._bg())
