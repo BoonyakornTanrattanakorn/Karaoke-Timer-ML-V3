@@ -33,7 +33,6 @@ class LineRow:
     text: str
     start_ms: int
     end_ms: int
-    check: str = ""
 
 
 def can_retime(song: Any) -> bool:
@@ -44,9 +43,8 @@ def line_rows(song: TimedSong) -> list[LineRow]:
     out = []
     lines = song.layout.lyric_lines(song.units, song.lines, song.final, song.refined)
     for i, ln in enumerate(lines):
-        check = next((w.check for w in song.layout.written([ln]) if w.check), "")
         out.append(LineRow(i, "".join(s.text for s in ln.syllables).strip(), ln.syllables[0].start_ms,
-                           ln.syllables[-1].end_ms, check))
+                           ln.syllables[-1].end_ms))
     return out
 
 

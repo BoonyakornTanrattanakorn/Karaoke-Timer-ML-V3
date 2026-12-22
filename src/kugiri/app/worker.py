@@ -186,7 +186,6 @@ class Job:
 class Result:
     out: Path
     lines: int
-    check: int
     refined: bool
     device: str
     notes: list[str] = field(default_factory=list)  # plain-language things the user should know
@@ -196,22 +195,8 @@ class Result:
     fixed: int = 0  # lines timed again from a rough start given by the user
 
     def summary(self) -> str:
-        parts = [f"Timed {self.fixed or self.lines} line{'s' if (self.fixed or self.lines) != 1 else ''}"
-                 f"{' again' if self.fixed else ''}."]
-        if self.check:
-            parts.append(f"{self.check} {'is' if self.check == 1 else 'are'} marked CHECK.")
-        else:
-            parts.append("No line is marked CHECK.")
-        return " ".join(parts)
-
-
-CHECK_MEANING = ("CHECK means the program is not sure about that line's timing. Open the file in Aegisub and look "
-                 "at those lines first: the mark is in the Actor column (\"CHECK p=0.80\" - the higher the number, "
-                 "the more likely the line is off by more than a fifth of a second).")
-
-
-CHECK_SHORT = ("CHECK = Kugiri is not sure about the line. Look at these first in Aegisub (Actor column, e.g. "
-               "\"CHECK p=0.80\": the higher, the likelier the line is off by more than 0.2 s).")
+        n = self.fixed or self.lines
+        return f"Timed {n} line{'s' if n != 1 else ''}{' again' if self.fixed else ''}."
 
 
 def guide_summary(out_lines: list, splits: int, opt: Any) -> str:
@@ -415,19 +400,19 @@ class Engine:
         after = {r.line: r for r in line_rows(song)}
         for i, ms in sorted(hints.items()):
             log(f"\"{after[i].text}\": started at {format_time(before[i].start_ms)}, you said about {format_time(ms)}, now "
-                f"{format_time(after[i].start_ms)}" + (" (still marked CHECK)" if after[i].check else ""))
+                f"{format_time(after[i].start_ms)}")
         post(Msg("stage", {"index": 2, "total": 2, "text": STAGES[4], "value": 0.95}))
         job = replace(last.job, out=out) if out is not None else last.job
-        n_check = self._write(job, song, log)
+        self._write(job, song, log)
         self._last = replace(last, job=job, song=song, saved=(job.out, _stamp(job.out)))
         post(Msg("bar", {"value": 1.0, "stage": 2, "fraction": 1.0}))
-        return Result(job.out, len(song.out_lines), n_check, song.refined, last.device, list(last.notes),
+        return Result(job.out, len(song.out_lines), song.refined, last.device, list(last.notes),
                       {"all_s": time.perf_counter() - t0}, bool(getattr(song.stage_a, "song_failed", False)),
                       list(after.values()), len(hints))
 
     @staticmethod
-    def _write(job: Job, song: Any, log: Callable[..., None]) -> int:
-        """Save the file; -> the number of lines marked CHECK."""
+    def _write(job: Job, song: Any, log: Callable[..., None]) -> None:
+        """Save the file."""
         from kugiri.output.ass_writer import KM_OFF, WriteOptions, write_ass
 
         opt = WriteOptions(props=replace(job.props, title=job.props.title.strip() or job.song.stem),
@@ -441,7 +426,6 @@ class Engine:
             done = guide_summary(song.out_lines, getattr(song, "splits", 0), opt)
             if done:
                 log(done)
-        return sum(1 for ln in song.out_lines if ln.check)
 
     def _run(self, job: Job, post: Post, cancel: threading.Event) -> Result:
         self._last = None
@@ -544,14 +528,14 @@ class Engine:
         if cancel.is_set():
             raise Cancelled()
         stage(saving)
-        n_check = self._write(job, song, log)
-        log(f"{len(song.out_lines)} lines, {n_check} marked CHECK; saved {job.out}", verbose=True)
+        self._write(job, song, log)
+        log(f"{len(song.out_lines)} lines; saved {job.out}", verbose=True)
         post(Msg("bar", {"value": 1.0, "stage": total, "fraction": 1.0}))
         log(f"{stages[saving]}: {time.perf_counter() - began[0]:.1f} s; everything took {time.perf_counter() - t0:.1f} s",
             verbose=True)
         mismatch = bool(getattr(a, "song_failed", False))
         if mismatch:
-            notes.append("The lyrics do not seem to match this song, so every line is marked CHECK. "
+            notes.append("The lyrics do not seem to match this song, so the timing is probably wrong. "
                          "Is it the right song and the right lyrics?")
         if not song.refined and not any("ine timing" in n or "fine-timing" in n for n in notes):
             notes.append("Fine timing was not applied, so the timing is less precise.")
@@ -561,5 +545,5 @@ class Engine:
         if refine_path is not None and can_retime(song):
             rows = line_rows(song)
             self._last = _Last(job, song, refine_path, device, notes, (job.out, _stamp(job.out)))
-        return Result(job.out, len(song.out_lines), n_check, song.refined, device, notes,
+        return Result(job.out, len(song.out_lines), song.refined, device, notes,
                       {**song.seconds, "all_s": time.perf_counter() - t0}, mismatch, rows)

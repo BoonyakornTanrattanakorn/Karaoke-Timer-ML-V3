@@ -98,24 +98,17 @@ class FixDialog(tk.Toplevel):
         body = ttk.Frame(self, padding=(px(14), px(12), px(14), px(10)))
         body.pack(fill="both", expand=True)
         body.columnconfigure(0, weight=1)
-        body.rowconfigure(2, weight=1)
+        body.rowconfigure(1, weight=1)
         ttk.Label(body, text=WHAT, wraplength=px(740), justify="left").grid(row=0, column=0, sticky="w")
-        n_check = sum(1 for r in rows if r.check)
-        self.only_check = tk.BooleanVar(self, value=n_check > 0)
-        self.check_box = ttk.Checkbutton(body, text=f"Only the lines marked CHECK ({n_check})", variable=self.only_check,
-                                         command=self._fill)
-        self.check_box.grid(row=1, column=0, sticky="w", pady=(px(8), px(4)))
-        if not n_check:
-            self.check_box.state(["disabled"])
         box = ttk.Frame(body)
-        box.grid(row=2, column=0, sticky="nsew")
+        box.grid(row=1, column=0, sticky="nsew", pady=(px(8), 0))
         box.columnconfigure(0, weight=1)
         box.rowconfigure(0, weight=1)
         ttk.Style(self).configure("Fix.Treeview", rowheight=px(22))
-        self.tree = ttk.Treeview(box, columns=("now", "hint", "text", "check"), show="headings", selectmode="browse",
+        self.tree = ttk.Treeview(box, columns=("now", "hint", "text"), show="headings", selectmode="browse",
                                  style="Fix.Treeview")
         for col, head, width, grow in (("now", "Starts at", 80, False), ("hint", "You say", 80, False),
-                                       ("text", "Line", 380, True), ("check", "Mark", 130, False)):
+                                       ("text", "Line", 510, True)):
             self.tree.heading(col, text=head, anchor="w")
             self.tree.column(col, width=px(width), stretch=grow, anchor="w")
         sb = ttk.Scrollbar(box, orient="vertical", command=self.tree.yview)
@@ -124,7 +117,7 @@ class FixDialog(tk.Toplevel):
         sb.grid(row=0, column=1, sticky="ns")
         self.tree.bind("<<TreeviewSelect>>", self._selected)
         row = ttk.Frame(body)
-        row.grid(row=3, column=0, sticky="w", pady=(px(8), 0))
+        row.grid(row=2, column=0, sticky="w", pady=(px(8), 0))
         ttk.Label(row, text="This line starts at about").pack(side="left")
         self.time_var = tk.StringVar(self)
         self.entry = ttk.Entry(row, textvariable=self.time_var, width=10)
@@ -140,9 +133,9 @@ class FixDialog(tk.Toplevel):
             self.btn_now.pack(side="left", padx=(px(4), 0))
             self.bind("<space>", self._space)
         self.msg = ttk.Label(body, wraplength=px(740), justify="left", style="Muted.TLabel")
-        self.msg.grid(row=4, column=0, sticky="w", pady=(px(4), 0))
+        self.msg.grid(row=3, column=0, sticky="w", pady=(px(4), 0))
         foot = ttk.Frame(body)
-        foot.grid(row=5, column=0, sticky="e", pady=(px(8), 0))
+        foot.grid(row=4, column=0, sticky="e", pady=(px(8), 0))
         self.btn_ok = ttk.Button(foot, text="Time these lines again", command=self.ok)
         self.btn_ok.pack(side="left")
         ttk.Button(foot, text="Cancel", command=self.destroy).pack(side="left", padx=(px(8), 0))
@@ -159,16 +152,13 @@ class FixDialog(tk.Toplevel):
 
     def _values(self, r: LineRow) -> tuple[str, ...]:
         h = self.hints.get(r.line)
-        return format_time(r.start_ms), "" if h is None else format_time(h), r.text, r.check
+        return format_time(r.start_ms), "" if h is None else format_time(h), r.text
 
     def _fill(self) -> None:
-        self.tree.delete(*self.tree.get_children())
-        shown = [r for r in self.rows.values() if r.check or r.line in self.hints or not self.only_check.get()]
-        for r in shown:
+        for r in self.rows.values():
             self.tree.insert("", "end", iid=str(r.line), values=self._values(r))
-        if shown:
-            keep = self._sel if any(r.line == self._sel for r in shown) else shown[0].line
-            self.select(keep)
+        if self.rows:
+            self.select(next(iter(self.rows)))
 
     def select(self, line: int) -> None:
         self.tree.selection_set(str(line))

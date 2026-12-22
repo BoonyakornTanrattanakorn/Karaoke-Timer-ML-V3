@@ -29,7 +29,7 @@ from kugiri.app.download import human_bytes
 from kugiri.app.errors import UserError
 from kugiri.app.fixlines import FixDialog, Player
 from kugiri.app.manifest import Manifest, ManifestError, load_manifest
-from kugiri.app.worker import CHECK_SHORT, Background, Engine, Job, Msg, Result, log_line
+from kugiri.app.worker import Background, Engine, Job, Msg, Result, log_line
 
 log = logging.getLogger("kugiri.app")
 
@@ -1434,10 +1434,6 @@ class KugiriApp:
             self.btn_fix.pack(side="left", padx=(px(8), 0))
             self.btn_fix.bind("<Return>", lambda e: e.widget.invoke())
         row = 2
-        if r.check:
-            self._reg(ttk.Label(box, text=CHECK_SHORT, wraplength=px(780), justify="left", style="Muted.TLabel")).grid(
-                row=row, column=0, sticky="w", pady=(px(2), 0))
-            row += 1
         for n in r.notes:
             self._reg(ttk.Label(box, text=n, wraplength=px(780), justify="left",
                                 style="Bad.TLabel" if r.mismatch and "match" in n else "Warn.TLabel")).grid(

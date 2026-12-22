@@ -29,7 +29,7 @@ class FakeEmitter:
         return np.zeros((10, 3), np.float32)
 
 
-def fake_time_song(*, failed=False, error="", song_failed=False, refined=True, notes=(), check=1, raise_exc=None,
+def fake_time_song(*, failed=False, error="", song_failed=False, refined=True, notes=(), raise_exc=None,
                    call_emitter=True, steps=()):
     """Stands in for kugiri.output.time_song.time_song."""
     seen = {}
@@ -46,8 +46,7 @@ def fake_time_song(*, failed=False, error="", song_failed=False, refined=True, n
         for which, f in steps:  # the progress the real models report (after each window / batch)
             progress(which, f)
         a = types.SimpleNamespace(failed=failed, error=error, song_failed=song_failed)
-        out = [OutLine([OutSyl("ki", 1000 + 3000 * i, 1500 + 3000 * i), OutSyl("mi", 1500 + 3000 * i, 2000 + 3000 * i)],
-                       "CHECK p=0.8" if i < check else "") for i in range(3)]
+        out = [OutLine([OutSyl("ki", 1000 + 3000 * i, 1500 + 3000 * i), OutSyl("mi", 1500 + 3000 * i, 2000 + 3000 * i)]) for i in range(3)]
         return types.SimpleNamespace(stage_a=a, refined=refined and refine_model is not None, notes=list(notes),
                                      out_lines=out, seconds={"stage_a_s": 0.1})
 
@@ -91,10 +90,10 @@ def test_messages_come_in_order_and_the_file_is_written(env):
     assert [i for i, _ in stages] == [1, 2, 3, 4, 5]
     assert all(m["total"] == 5 for m in msgs if m.kind == "stage")
     r = msgs[-1]["result"]
-    assert r.lines == 3 and r.check == 1 and r.refined is False and r.out == env.job.out and env.job.out.is_file()
+    assert r.lines == 3 and r.refined is False and r.out == env.job.out and env.job.out.is_file()
     text = env.job.out.read_bytes().decode("utf-8-sig")
-    assert "CHECK p=0.8" in text and "{\\k50}ki{\\k50}mi" in text and text.count("karaoke") == 3
-    assert "1 is marked CHECK" in r.summary() and r.summary().startswith("Timed 3 lines")
+    assert "CHECK" not in text and "{\\k50}ki{\\k50}mi" in text and text.count("karaoke") == 3
+    assert r.summary() == "Timed 3 lines."
 
 
 def test_fine_timing_is_passed_and_reported(env):
@@ -325,7 +324,7 @@ def test_engine_logs_device_models_stage_times_and_the_result(env):
     logs = [m for m in msgs if m.kind == "log"]
     text = "\n".join(m["text"] for m in logs)
     for want in ("Device: cpu", "Listening model:", "Fine-timing model:", "model.pt", "Step 3 of 5: Listening to the song",
-                 "Starting up:", "Reading the song:", "Saving the file:", "3 lines, 1 marked CHECK; saved", "everything took", "lyrics: fake"):
+                 "Starting up:", "Reading the song:", "Saving the file:", "3 lines; saved", "everything took", "lyrics: fake"):
         assert want in text, want
     assert all(isinstance(m["t"], float) and m["level"] in ("info", "warning", "error") for m in logs)
     assert not any(m["verbose"] for m in logs if m["text"] == "lyrics: fake")  # the old line stays visible without --verbose

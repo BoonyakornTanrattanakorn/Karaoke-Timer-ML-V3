@@ -9,10 +9,9 @@ words are kept whole as English). Blank lines are ignored. The lyrics are split 
 reference times exist here) times every syllable, Stage B (``--refine-model``, default
 ``data/refine/joint_v3_avg/model.pt``) moves the boundaries, and :mod:`kugiri.output.ass_writer` writes the file.
 
-Lines that Stage A flags as probably wrong get ``CHECK p=0.xx`` in the Actor column (p = estimated chance that
-some onset is > 200 ms off, see :mod:`kugiri.align.flags`). On the 25 pilot test songs this marks 21% of the
-lines and catches 70% of the lines with such an onset. ``--check-conf X`` marks lines by median CTC confidence
-below X instead (``CHECK c=0.xx``). A song that looks like a total failure has every line marked.
+A song that looks like a total failure (Stage A failed, or the lyrics do not match) has every line marked CHECK in
+the Actor column. How sure the models are of single lines (``line_info``) is not written to the file; only the
+second try uses it.
 
 Never crashes on a model problem: if Stage A fails the whole song gets even spacing and every line is marked;
 if Stage B cannot run (see ``adapter.RefineUnavailable``) the Stage A times are written and a warning printed.
@@ -33,8 +32,6 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
-import numpy as np
-
 from kugiri.config import DATA_DIR
 from kugiri.output import syllabify as SY
 from kugiri.output.ass_writer import (DEFAULT_LINE_STYLE, KM_OFF, LINE_KINDS, OutLine, OutSyl, WriteOptions,
@@ -42,21 +39,19 @@ from kugiri.output.ass_writer import (DEFAULT_LINE_STYLE, KM_OFF, LINE_KINDS, Ou
 from kugiri.types import Line, Syllable
 
 DEFAULT_REFINE_MODEL = DATA_DIR / "refine" / "joint_v3_avg" / "model.pt"
-DEFAULT_CHECK_CONF = 0.45  # used only when the aligner gives no line flags
 
 
 @dataclass
 class Layout:
     """How timed syllables become the lines of the file (the settings of one :func:`time_song` call)."""
 
-    check_conf: float | None = None
-    all_check: str = ""
+    all_check: str = ""  # written in the Actor column of every line
     km_rules: bool = True
     options: WriteOptions | None = None
 
     def lyric_lines(self, units: list[list[SY.Unit]], lines: list[Line], res: Any, refined: bool) -> list[OutLine]:
         """One line per line of the lyrics, before long pauses split any."""
-        out = to_out_lines(lines, res, self.check_conf, self.all_check, model_ends=self.km_rules and refined)
+        out = to_out_lines(lines, res, self.all_check, model_ends=self.km_rules and refined)
         return show_text(out, units) if len(out) == len(units) else out
 
     def written(self, lyric_lines: list[OutLine]) -> list[OutLine]:
@@ -117,29 +112,7 @@ def show_text(out_lines: list[OutLine], units: list[list[SY.Unit]]) -> list[OutL
     return out
 
 
-def line_confidences(lines: list[Line], res: Any) -> dict[int, tuple[float, bool]]:
-    """line_id -> (median CTC confidence, any syllable flagged)."""
-    by: dict[int, list[Any]] = {}
-    for h in res.hyps:
-        by.setdefault(h.line_id, []).append(h)
-    return {lid: (float(np.median([h.conf for h in hs])), any(h.flagged for h in hs)) for lid, hs in by.items()}
-
-
-def line_check(line_id: int, res: Any, conf: dict[int, tuple[float, bool]], infos: dict[int, Any],
-               check_conf: float | None) -> str:
-    """Review marker of one line ("" = none): the aligner's line flag, or the median confidence when
-    ``check_conf`` is given or the aligner has no scored line flags."""
-    fallback = any(h.line_id == line_id and h.reason == "fallback" for h in res.hyps)
-    tail = " fallback" if fallback else ""
-    li = infos.get(line_id)
-    if check_conf is None and li is not None and li.score == li.score:  # nan = not scored
-        return f"CHECK p={li.score:.2f}{tail}" if li.flagged or fallback else ""
-    c, _ = conf.get(line_id, (0.0, True))
-    return f"CHECK c={c:.2f}{tail}" if fallback or c < (DEFAULT_CHECK_CONF if check_conf is None else check_conf) else ""
-
-
-def to_out_lines(lines: list[Line], res: Any, check_conf: float | None = None,
-                 all_check: str = "", model_ends: bool = False) -> list[OutLine]:
+def to_out_lines(lines: list[Line], res: Any, all_check: str = "", model_ends: bool = False) -> list[OutLine]:
     """Hypotheses -> writer lines. Ends follow the karaoke convention (a syllable ends where the next one in
     its line starts; the last one keeps the model's end). ``model_ends=True`` keeps every syllable's own end,
     so the writer can put the pauses in; only for refined times (the ends of Stage A are far too early). Not
@@ -153,8 +126,6 @@ def to_out_lines(lines: list[Line], res: Any, check_conf: float | None = None,
             inside = n is not None and n.line_id == h.line_id and h.text == h.text.rstrip()
             if not (inside and (h.flagged or n.flagged)):
                 ends[i] = h.end_ms
-    conf = line_confidences(lines, res)
-    infos = {li.line_id: li for li in res.line_info}
     by: dict[int, list[OutSyl]] = {}
     for h, e in zip(res.hyps, ends):
         by.setdefault(h.line_id, []).append(OutSyl(h.text, int(h.start_ms), int(e)))
@@ -163,7 +134,7 @@ def to_out_lines(lines: list[Line], res: Any, check_conf: float | None = None,
         syl = by.get(ln.line_id)
         if not syl:
             continue
-        out.append(OutLine(syl, all_check or line_check(ln.line_id, res, conf, infos, check_conf)))
+        out.append(OutLine(syl, all_check))
     return out
 
 
@@ -175,7 +146,6 @@ def time_song(
     device: str | None = None,
     ffmpeg: str | Path | None = None,
     syllabify: dict | None = None,
-    check_conf: float | None = None,
     workdir: str | Path | None = None,
     emitter: Any = None,
     refine_loaded: Any = None,
@@ -252,7 +222,7 @@ def time_song(
                     notes.append(f"Second try failed ({type(e).__name__}: {e}); the first answer was kept")
                 tm["second_try_s"] = time.perf_counter() - t
     all_check = "CHECK stage A failed" if res_a.failed else "CHECK song mismatch" if res_a.song_failed else ""
-    layout = Layout(check_conf, all_check, km_rules, write_options)
+    layout = Layout(all_check, km_rules, write_options)
     whole = layout.lyric_lines(units, lines, final, refined)
     out_lines = layout.written(whole)
     tm["total_s"] = time.perf_counter() - t0
@@ -273,8 +243,6 @@ def main(argv: list[str] | None = None) -> int:
                     help="MelBandRoformer.ckpt: listen again to the voice alone if many lines are doubtful")
     ap.add_argument("--device", default=None, help="cpu | cuda (default: cuda if available)")
     ap.add_argument("--ffmpeg", type=Path, default=None)
-    ap.add_argument("--check-conf", type=float, default=None,
-                    help="mark lines whose median Stage A confidence is below this (default: the aligner's line flags)")
     ap.add_argument("--syllables", choices=("km", "mora"), default="km",
                     help="km: KM-like grouping (default, best agreement with the references); "
                          "mora: every mora its own syllable")
@@ -299,12 +267,11 @@ def main(argv: list[str] | None = None) -> int:
                        line_kind="dialogue" if a.dialogue else a.line_kind, props=props_from_args(a, a.audio.stem),
                        **(KM_OFF if a.no_km_rules else {}))
     song = time_song(a.audio, read_lyrics(a.lyrics), refine_model=None if a.no_refine else a.refine_model,
-                     device=a.device, ffmpeg=a.ffmpeg, syllabify=syl_kw, check_conf=a.check_conf,
+                     device=a.device, ffmpeg=a.ffmpeg, syllabify=syl_kw,
                      km_rules=not a.no_km_rules, write_options=opt, vocals_model=a.vocals_model)
     opt.notes = [f"stage B: {'refined' if song.refined else 'not applied'}"] + song.notes
     write_ass(a.out, song.out_lines, opt)
-    n_check = sum(1 for ln in song.out_lines if ln.check)
-    print(f"wrote {a.out}: {len(song.out_lines)} lines, {n_check} marked CHECK, "
+    print(f"wrote {a.out}: {len(song.out_lines)} lines, "
           f"{'refined' if song.refined else 'Stage A only'} "
           f"({', '.join(f'{k} {v:.1f}' for k, v in song.seconds.items())})")
     return 0

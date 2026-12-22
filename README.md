@@ -20,8 +20,7 @@ You need a Windows PC, a song (any audio or video file) and its lyrics. Nothing 
    (the same program runs on both, **Settings…** has "Run on").
 5. The `.ass` file **plays directly** in mpv, VLC and other players that show subtitles (load it next to the video:
    each line appears a little early, fades in and the words fill with colour as they are sung), and opens in
-   [Aegisub](https://aegisub.org/) for checking. Lines Kugiri is unsure about are marked **CHECK** in the Actor
-   column: look at those first.
+   [Aegisub](https://aegisub.org/) for checking.
 
 **Drag and drop.** Every input takes files dropped on it: the song box (audio or video), the lyrics box (a `.txt` or
 `.lrc` file; text dragged from elsewhere is added too), the Save as box (a folder, or an `.ass` file name) and, in
@@ -37,7 +36,7 @@ Updated by, Update details). They are written at the top of the file, empty ones
 is remembered for the next time; *Timing by* starts empty, Kugiri never fills in a name for you.
 
 **Show details** opens a log under the buttons: the chosen device and model files, the length of the song, every step
-with the seconds it took, warnings, how many lines are marked CHECK, where the file was saved and, if something goes
+with the seconds it took, warnings, where the file was saved and, if something goes
 wrong, the full error. It can be switched on at any time, also in the middle of a song, and shows what was logged so far;
 **Copy** puts it on the clipboard. The progress bar follows the real work of the models where that is known (the second
 step shows nothing in between for a song under 8 minutes, the speech model then runs in one go).
@@ -60,7 +59,7 @@ and the preview shows what was removed. (Some symbols count as letters, and the 
 - Not checked, please listen: background voices and duets (styles Choir / Duo), spoken parts, repeated vowels, and
   whether a word is sung with more or fewer syllables than written.
 
-**Fix lines.** When a song is done, **Fix lines…** lists the lines marked CHECK (or all of them). Pick a line that is timed
+**Fix lines.** When a song is done, **Fix lines…** lists the lines of the song. Pick a line that is timed
 wrong, press Play, and press Space when the line starts (or type the time, such as `1:23.4`). Half a second off is good enough.
 Kugiri then times only those lines again, in a few seconds on a graphics card, and saves the file. Leave lines that are right alone:
 they can only get worse. If you changed the file in Aegisub in the meantime, Kugiri asks before it replaces it. The list is there until you
@@ -70,7 +69,7 @@ time another song or close the window.
 difficult songs" in "Settings…" (or use `--try-harder`): if Kugiri is unsure about many lines (about one song in four), it takes
 the instruments out, listens again to the voice alone, and gives each doubtful line the time it is surest of. It needs one more
 download (870 MB) and 5 to 15 seconds more for such a song on a graphics card; without one, about four times the length of the
-song. It is off at first. It repairs some lines, not all: lines still marked CHECK need a look.
+song. It is off at first. It repairs some lines, not all.
 
 **Your files** are in `%LOCALAPPDATA%\Kugiri` (set `KUGIRI_APP_HOME` to use another folder; delete the folder to remove
 everything it downloaded). If something goes wrong the window says what, and details are in `kugiri-app.log` there.
@@ -118,7 +117,7 @@ uv run python -m kugiri.data.separate --status
 #    --autocast fp16 on CUDA (faster / less VRAM, unvalidated)
 
 # Time a song: audio + romaji lyrics (one line per lyric line) -> Aegisub .ass
-# Lines that are probably wrong get "CHECK p=0.xx" in the Actor column. The file has the Karaoke Mugen layout with
+# The file has the Karaoke Mugen layout with
 # the karaoke template applied (the "Comment ... karaoke" lines to edit, plus the "Dialogue ... fx" lines a player shows);
 # --line-kind comment writes the karaoke comments only, --title / --timing-by / ... fill the script properties.
 uv run python -m kugiri.output.time_song --audio song.flac --lyrics lyrics.txt --out song.ass

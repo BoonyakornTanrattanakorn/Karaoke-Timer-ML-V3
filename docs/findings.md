@@ -411,6 +411,9 @@ were over 500 ms off on average, with a hint about 200 or 500 ms off (standard d
   same size and speed (see "Averaging the weights of three checkpoints").
 - Closed on 22 Dec: the app has a second try with separated vocals for doubtful songs, as an option that is off at first because
   it needs another large download (see "Separated vocals for doubtful songs").
+- Closed on 22 Dec: the `CHECK p=` marks are no longer written to the file or shown in the app, because they were of no
+  use when timing. The scores behind them are still computed; the second try uses them. The other marks stay
+  (`CHECK no length`, `CHECK stage A failed`, `CHECK song mismatch`).
 
 ---
 

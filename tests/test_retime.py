@@ -54,11 +54,10 @@ def model(monkeypatch):
     return calls
 
 
-def test_only_the_hinted_line_moves_and_its_mark_goes(song, model):
+def test_only_the_hinted_line_moves(song, model):
     new = R.retime(song, {1: 5000}, ("m", {}), "cpu")
     starts = [h.start_ms for h in new.final.hyps]
     assert starts == [1000, 1200, 1400, 5030, 5230, 5430, 12000, 12200, 12400]
-    assert [r.check for r in R.line_rows(song)] == ["", "CHECK p=0.80", ""] and not any(r.check for r in R.line_rows(new))
     assert song.final.hyps[3].start_ms == 9000  # the old song is untouched
     again = R.retime(new, {2: 7000}, ("m", {}), "cpu")  # the second round keeps the first
     assert model[-1][3] == 5000 and [r.start_ms for r in R.line_rows(again)] == [1000, 5030, 7030]
@@ -114,11 +113,11 @@ def go(eng, hints, out=None, cancel=False):
 
 def test_the_worker_writes_the_file_again_and_can_go_on(engine):
     out = engine.last_job.out
-    assert "CHECK" in out.read_text("utf-8-sig") and not engine.edited_since()
+    assert not engine.edited_since()
     r, msgs = go(engine, {1: 5000})
-    assert r.fixed == 1 and r.check == 0 and r.out == out and r.notes == ["a note"] and [x.start_ms for x in r.rows][1] == 5030
+    assert r.fixed == 1 and r.out == out and r.notes == ["a note"] and [x.start_ms for x in r.rows][1] == 5030
     assert "CHECK" not in out.read_text("utf-8-sig") and not engine.edited_since()
-    assert r.summary() == "Timed 1 line again. No line is marked CHECK."
+    assert r.summary() == "Timed 1 line again."
     assert any("started at 0:09.0, you said about 0:05.0, now 0:05.0" in m["text"] for m in msgs if m.kind == "log")
     assert go(engine, {2: 7000})[0].rows[1].start_ms == 5030
 
@@ -197,9 +196,12 @@ def dialog(root, song):
     gc.collect()
 
 
-def test_play_and_space_give_the_time_of_a_check_line(dialog):
+def test_play_and_space_give_the_time_of_a_line(dialog):
     d, p = dialog, dialog.player
-    assert d.tree.get_children() == ("1",) and d.time_var.get() == "0:09.0" and d.btn_ok.instate(["disabled"])
+    assert d.tree.get_children() == ("0", "1", "2") and d.time_var.get() == "0:01.0"
+    d.select(1)
+    d.update()
+    assert d.time_var.get() == "0:09.0" and d.btn_ok.instate(["disabled"])
     d.toggle_play()
     assert p.started == [5000.0] and str(d.btn_play.cget("text")) == "Stop"
     d._space(types.SimpleNamespace(widget=d))
@@ -211,9 +213,6 @@ def test_play_and_space_give_the_time_of_a_check_line(dialog):
 
 def test_typed_times_are_taken_when_another_line_is_picked_and_bad_ones_are_not(dialog):
     d = dialog
-    d.only_check.set(False)
-    d._fill()
-    assert d.tree.get_children() == ("0", "1", "2")
     d.select(2)
     d.update()
     assert d.time_var.get() == "0:12.0" and not d.hints  # looking at a line is not a hint
@@ -241,10 +240,10 @@ def test_the_window_offers_the_fix_and_asks_before_replacing_an_edited_file(root
     try:
         a.engine = engine
         out = engine.last_job.out
-        a._show_result(W.Result(out, 3, 1, True, "cpu"))
+        a._show_result(W.Result(out, 3, True, "cpu"))
         assert a.btn_fix is None  # nothing to time again
         a._clear_result()
-        a._show_result(W.Result(out, 3, 1, True, "cpu", rows=R.line_rows(song)))
+        a._show_result(W.Result(out, 3, True, "cpu", rows=R.line_rows(song)))
         out.write_text("my own work", encoding="utf-8")
         monkeypatch.setattr(a, "ask_fixes", lambda r: {1: 5000.0})
         monkeypatch.setattr(a, "ask_edited", lambda p: None)

@@ -21,7 +21,7 @@ from kugiri.app import store
 from kugiri.app.download import human_bytes
 from kugiri.app.errors import Cancelled, UserError
 from kugiri.app.manifest import ManifestError, load_manifest
-from kugiri.app.worker import CHECK_MEANING, Engine, Job, Msg, log_line
+from kugiri.app.worker import Engine, Job, Msg, log_line
 from kugiri.output.ass_writer import add_prop_arguments, props_from_args
 
 
@@ -163,7 +163,6 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     print(f"wrote {result.out}")
     print(result.summary() + f" Fine timing: {'used' if result.refined else 'not used'}. Device: {result.device}.")
-    print(CHECK_MEANING)
     for n in result.notes:
         print(f"note: {n}")
     return 0

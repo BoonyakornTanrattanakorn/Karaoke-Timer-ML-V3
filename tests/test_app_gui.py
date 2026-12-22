@@ -324,7 +324,7 @@ def test_everything_is_reachable_at_the_minimum_size(app):
         app.song_var.set("C:/music/song.mp3")
         app.details_var.set(True)
         app._show_details(True)
-        app._show_result(W.Result(Path("C:/music/song.ass"), 32, 2, True, "cpu", ["Fine timing was not applied."], {}))
+        app._show_result(W.Result(Path("C:/music/song.ass"), 32, True, "cpu", ["Fine timing was not applied."], {}))
         for _ in range(5):
             app.root.update()
         L, T = app.root.winfo_rootx(), app.root.winfo_rooty()

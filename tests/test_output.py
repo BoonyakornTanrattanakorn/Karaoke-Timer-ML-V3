@@ -221,7 +221,7 @@ def test_cli_end_to_end_with_fakes(monkeypatch, tmp_path):
     assert calls["refine"] == "m.pt" and len(calls["stage_a_lines"]) == 3
     pa = parse_ass(out)
     assert len(pa.lines) == 3 and out.read_bytes().startswith(BOM)
-    assert [ln.actor.startswith("CHECK") for ln in pa.lines] == [False, True, False]  # line 1 has low confidence
+    assert not any(ln.actor for ln in pa.lines)  # line 1 has low confidence: not written
     assert "".join(s.text for s in pa.lines[0].syllables) == "kimi no koe"
     assert pa.lines[0].syllables[0].start_ms == 1010  # refined = Stage A + 10 ms
 
@@ -251,18 +251,16 @@ def test_empty_lyrics_is_an_error(monkeypatch, tmp_path):
         TS.main(["--audio", "x.mp3", "--lyrics", str(l), "--out", str(tmp_path / "e.ass")])
 
 
-def test_line_flags_drive_the_check_marker():
+def test_doubt_about_a_line_is_not_written_to_the_file():
     lines = TS.make_lines(SY.split_lyrics(["kimi", "sora", "yume"]))
     res = AlignResult(mode="robust")
     for ln in lines:
         for si, sy in enumerate(ln.syllables):
             t = 1000 * ln.line_id + 100 * si
-            # syllable flags are review hints, not line markers; line 1 has low confidence but a good score
             res.hyps.append(SylHyp(ln.line_id, si, sy.text, t, t + 50, ln.line_id == 0, 0.1 if ln.line_id == 1 else 0.9))
     res.line_info = [LineInfo(0, score=0.1), LineInfo(1, score=0.2), LineInfo(2, score=0.8, flagged=True)]
-    assert [o.check for o in TS.to_out_lines(lines, res)] == ["", "", "CHECK p=0.80"]
-    assert [o.check for o in TS.to_out_lines(lines, res, 0.45)] == ["", "CHECK c=0.10", ""]
-    assert all(o.check == "CHECK x" for o in TS.to_out_lines(lines, res, None, "CHECK x"))
+    assert [o.check for o in TS.to_out_lines(lines, res)] == ["", "", ""]
+    assert all(o.check == "CHECK x" for o in TS.to_out_lines(lines, res, "CHECK x"))
 
 
 @pytest.mark.parametrize("hint", [True, False])

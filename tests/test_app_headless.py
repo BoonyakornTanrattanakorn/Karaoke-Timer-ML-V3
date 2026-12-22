@@ -39,7 +39,7 @@ def ready(monkeypatch, tmp_path):
             calls.append(job)
             post(W.Msg("stage", {"index": 1, "total": 5, "text": "Starting up"}))
             job.out.write_text("ass", encoding="utf-8")
-            return W.Result(job.out, 4, 1, False, "cpu", ["Fine timing was not applied."], {})
+            return W.Result(job.out, 4, False, "cpu", ["Fine timing was not applied."], {})
 
     monkeypatch.setattr(H, "Engine", FakeEngine)
     song = tmp_path / "s.flac"
@@ -63,7 +63,7 @@ def test_full_run_cleans_the_lyrics_and_reports(ready, capsys):
     job = ready.calls[0]
     assert job.lyrics == ["ki mi no na ma he", "sa yo na ra"] and job.device == "cpu" and job.song == ready.song
     assert "Left out" in cap.err or "section tag" in cap.err  # the cleaning is shown, not silent
-    assert "wrote" in cap.out and "Timed 4 lines. 1 is marked CHECK." in cap.out and "CHECK means" in cap.out
+    assert "wrote" in cap.out and "Timed 4 lines. Fine timing" in cap.out and "CHECK" not in cap.out
     assert "note: Fine timing was not applied." in cap.out
 
 
@@ -189,7 +189,7 @@ def test_verbose_shows_the_details_and_plain_runs_do_not(ready, monkeypatch, cap
                 post(W.Msg("bar", {"value": v, "stage": 3, "fraction": v}))
             post(W.Msg("stage", {"index": 2, "total": 5, "text": "x"}))
             job.out.write_text("ass", encoding="utf-8")
-            return W.Result(job.out, 4, 1, True, "cpu", [], {})
+            return W.Result(job.out, 4, True, "cpu", [], {})
 
     monkeypatch.setattr(H, "Engine", Chatty)
     args = ["--song", str(ready.song), "--lyrics", str(ready.lyr), "--out", str(ready.out), "--overwrite"]

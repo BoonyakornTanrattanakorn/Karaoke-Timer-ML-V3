@@ -37,7 +37,7 @@ Conventions
 * **Line lead-in.** Default is the KM convention: the line starts at its first syllable. ``lead_in_ms > 0``
   starts the line earlier with an empty ``\\k`` syllable (so the text is visible before it is sung), but never
   before the previous line's sung end. ``lead_out_ms`` extends the End field only.
-* **Review markers.** ``OutLine.check`` (e.g. ``CHECK c=0.31``) goes into the Actor ("Name") column, which
+* **Review markers.** ``OutLine.check`` (e.g. ``CHECK no length``) goes into the Actor ("Name") column, which
   Aegisub shows in the subtitle grid. It is not part of the sung text, so nothing needs cleaning up.
 * **Template lines.** With start S (ms, a multiple of 10) the template shows a line from ``S - min(S, 900)`` to
   ``end + 200`` with ``{\\kLEAD\\fad(FADEIN,200)}`` in front, LEAD = S/10 cs and FADEIN = S ms if S < 900, else 90 cs
