@@ -249,9 +249,24 @@ it moves less by chance than the MAE. The baseline scores 38.8 ms on `km_val` al
 | No dropout | -0.002 (-0.005 to 0) | 47.1 | +0.5 (-0.4 to +1.4) | no gain |
 | Half of the text-to-audio heads without positions | 0.000 (-0.003 to +0.003) | 46.9 | +0.3 (-0.3 to +1.0) | no gain |
 | "Sharp" bundle: Muon, CRPS term, per-clip offset removed from the targets, line-end weight 0.6 | +0.033 (+0.023 to +0.044) | 47.3 | +0.7 (-0.7 to +2.1) | worse |
+| "Find" bundle: larger line moves, clips around real Stage A mistakes, lines without a useful place, two refinement heads, extra weight on misplaced syllables | -0.010 (-0.017 to -0.005) | 46.3 | -0.3 (-1.4 to +0.9) | small gain in nll only |
 
 For scale: `v3` at step 15,000, the same model trained five times longer, has -0.033 nll and -4.7 ms on these songs (it
 was trained on the `dev` ones, which flatters it). On `km_val` alone it is 35.8 against 38.8 ms.
+
+### Has `v3` levelled off?
+
+`v3` was paused at 96% of its full learning rate, so 4,000 more steps were run with the rate falling to zero, once plain
+and once with the "Find" bundle. `km_val` only, changes against `v3` at step 15,000:
+
+| Model | nll | nll change | Onset MAE (ms) | MAE change | Error capped at 500 ms | Within 50 ms |
+|---|---:|---:|---:|---:|---:|---:|
+| `v3` at step 15,000 | 2.7139 | | 35.8 | | 31.6 | 83.3% |
+| + cool-down | 2.6936 | -0.020 (-0.039 to -0.005) | 36.5 | +0.6 (-0.4 to +1.8) | 31.7 | 83.5% |
+| + cool-down with "Find" | 2.6856 | -0.028 (-0.052 to -0.009) | 36.3 | +0.5 (-1.0 to +1.9) | 31.5 | 83.2% |
+
+The model gets surer of the right times, but the times themselves do not get closer. A long run with the same data and
+features is therefore not expected to gain much.
 
 ### The typical song
 
