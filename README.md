@@ -1,24 +1,35 @@
 # Kugiri (区切り)
 
-A Windows app that times Japanese karaoke: give it a song and its lyrics, and it writes an `.ass` file timed syllable by
+An app for Windows, Linux and macOS that times Japanese karaoke: give it a song and its lyrics, and it writes an `.ass` file timed syllable by
 syllable. How it works: [proposal.md](proposal.md), results: [docs/findings.md](docs/findings.md).
 
 ## Download and use the app
 
-You need a Windows PC, a song (any audio or video file) and its lyrics. Nothing else has to be installed.
+You need a song (any audio or video file), its lyrics, and one of these computers. Nothing else has to be installed.
 
-1. **Download:** on this GitHub page press the green **Code** button, then **Download ZIP**
-   ([direct link](https://github.com/BoonyakornTanrattanakorn/Karaoke-Timer-ML-V3/archive/refs/heads/main.zip)). Right-click the
-   ZIP, choose **Extract All…**, open the extracted folder and **double-click `Kugiri.cmd`**. If Windows asks whether to
-   run it, allow it. Use the same file to start Kugiri every time.
-2. The first time, it installs `uv` (a small tool, for your Windows account only, no administrator rights) and then
-   the program's parts. This is a **big download, about 2.3 GB** (mostly PyTorch, the AI library), plus a few dozen MB
-   for `uv` and Python. A black window shows the progress; leave it open. It closes by itself when Kugiri opens.
-3. Kugiri's window then downloads its models **once, about 1.4 GB more**: the listening model (1.26 GB), ffmpeg
-   (109 MB, skipped if you already have it) and the fine-timing model (20 MB).
+| | Works on | Processor or graphics card |
+|---|---|---|
+| **Windows** | Windows 10 or 11, 64-bit | both; NVIDIA cards are used by themselves |
+| **Linux** | 64-bit Intel/AMD PC with a desktop, glibc 2.28 or newer (Ubuntu 20.04, Debian 11, Fedora 29 or newer) | both; NVIDIA cards are used by themselves |
+| **macOS** | macOS 14 or newer on Apple Silicon (M1 or newer); not on Intel Macs | processor only |
+
+1. **Download** the source code ZIP of the
+   [latest release](https://github.com/BoonyakornTanrattanakorn/Karaoke-Timer-ML-V3/releases/latest) and extract it. Then start
+   Kugiri, the same way every time:
+   - **Windows:** right-click the ZIP, choose **Extract All…**, open the extracted folder and **double-click `Kugiri.cmd`**.
+     If Windows asks whether to run it, allow it.
+   - **Linux:** open a terminal in the extracted folder and type `sh kugiri.sh`.
+   - **macOS:** open **Terminal**, type `sh` and a space, drag the file `kugiri.sh` from the extracted folder into the Terminal
+     window and press Enter. (Double-clicking `Kugiri.command` does the same, but macOS blocks downloaded files of
+     this kind until you allow them in System Settings → Privacy & Security.)
+2. The first time, it installs `uv` (a small tool, for your account only, no administrator rights) and then
+   the program's parts, mostly PyTorch, the AI library. This is a **big download**: about 2.3 GB on Windows, 3.2 GB on
+   Linux, 0.3 GB on a Mac. A text window shows the progress; leave it open. On Windows it closes by itself when Kugiri opens; on Linux and macOS it
+   stays open while you use Kugiri.
+3. Kugiri's window then downloads its models **once, about 1.3 GB more**: the listening model (1.26 GB) and the
+   fine-timing model (20 MB); on Windows also ffmpeg (109 MB), skipped if you already have it.
    Progress is shown; Cancel keeps what was downloaded, and the next start continues from there.
-   After that, Kugiri works without internet. In total plan on about **3.7 GB of downloads** and roughly 10 GB of free
-   disk space (an estimate: the installed size could not be measured here).
+   After that, Kugiri works without internet. Keep 10 GB of disk space free on Windows and macOS, and 15 GB on Linux.
 4. Choose the song, paste the lyrics (or open a `.txt`), check where the file will be saved, press **Make karaoke**.
    It takes a few minutes per song on an ordinary processor; an NVIDIA graphics card makes it faster
    (the same program runs on both, **Settings…** has "Run on").
@@ -64,7 +75,7 @@ and the preview shows what was removed. (Some symbols count as letters, and the 
   whether a word is sung with more or fewer syllables than written.
 
 **Fix lines.** When a song is done, **Fix lines…** lists the lines of the song. Pick a line that is timed
-wrong, press Play, and press Space when the line starts (or type the time, such as `1:23.4`). Half a second off is good enough.
+wrong, press Play, and press Space when the line starts (or type the time, such as `1:23.4`). (Play is missing on a Linux without PipeWire, PulseAudio or ALSA tools.) Half a second off is good enough.
 Kugiri then times only those lines again, in a few seconds on a graphics card, and saves the file. Leave lines that are right alone:
 they can only get worse. If you changed the file in Aegisub in the meantime, Kugiri asks before it replaces it. The list is there until you
 time another song or close the window.
@@ -75,7 +86,7 @@ the instruments out, listens again to the voice alone, and gives each doubtful l
 download (870 MB) and 5 to 15 seconds more for such a song on a graphics card; without one, about four times the length of the
 song. It is off at first. It repairs some lines, not all.
 
-**Your files** are in `%LOCALAPPDATA%\Kugiri` (set `KUGIRI_APP_HOME` to use another folder; delete the folder to remove
+**Your files** are in `%LOCALAPPDATA%\Kugiri` on Windows and `~/.local/share/kugiri` on Linux and macOS (set `KUGIRI_APP_HOME` to use another folder; delete the folder to remove
 everything it downloaded). If something goes wrong the window says what, and details are in `kugiri-app.log` there.
 
 Without a window (for testing): `python -m kugiri.app --song S --lyrics L --out O.ass [--device cpu] [--try-harder] [--verbose]
