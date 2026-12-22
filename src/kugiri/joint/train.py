@@ -222,6 +222,8 @@ def main(argv: list[str] | None = None) -> int:
     torch.manual_seed(a.seed)
     torch.set_num_threads(2)
     torch.backends.cuda.matmul.allow_tf32 = True
+    if a.device == "cuda":  # a full card makes Windows move memory to RAM, which is slow; about 5 GB are needed
+        torch.cuda.set_per_process_memory_fraction(0.8)
     run_dir = DATA_DIR / "runs" / a.run_name
     use_ssl = a.ssl_dir is not None
     pert = D.Perturb(line_p=a.line_p)
@@ -258,7 +260,9 @@ def main(argv: list[str] | None = None) -> int:
     model.train()
     acc = torch.zeros(2, device=a.device)
     t0, n0, tl = time.perf_counter(), step, time.perf_counter()
+    wait, tw = 0.0, time.perf_counter()  # time spent waiting for the readers
     for b in batches:
+        wait += time.perf_counter() - tw
         step += 1
         for g in opt.param_groups:
             g["lr"] = lr_at(step)
@@ -277,8 +281,12 @@ def main(argv: list[str] | None = None) -> int:
             acc += torch.stack([ls.detach(), le.detach()])
         if time.perf_counter() - tl > 10 or step == a.steps:
             m = (acc / max(1, step - n0)).tolist()
-            log(f"[{step}/{a.steps}] epoch-1 loss {m[0]:.3f} end {m[1]:.3f} {(step - n0) * a.batch / (time.perf_counter() - t0):.0f} chunks/s")
+            dt = time.perf_counter() - t0
+            held = torch.cuda.memory_reserved() / 2**30 if a.device == "cuda" else 0.0
+            log(f"[{step}/{a.steps}] epoch-1 loss {m[0]:.3f} end {m[1]:.3f} {(step - n0) * a.batch / dt:.0f} chunks/s "
+                f"wait {wait / dt * 100:.0f}% gpu {held:.1f} GB")
             acc.zero_()
+            wait = 0.0
             t0, n0, tl = time.perf_counter(), step, time.perf_counter()
         if step % a.eval_every == 0 or step == a.steps:
             live = {k: v.detach().clone() for k, v in model.state_dict().items()}
@@ -294,8 +302,10 @@ def main(argv: list[str] | None = None) -> int:
             (a.out / "hist.json").write_text(json.dumps(hist, indent=1), encoding="utf-8")
             t0, n0, tl = time.perf_counter(), step, time.perf_counter()
             acc.zero_()
+            wait = 0.0
         if step >= a.steps:
             break
+        tw = time.perf_counter()
     return 0
 
 
