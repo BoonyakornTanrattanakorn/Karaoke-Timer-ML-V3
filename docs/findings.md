@@ -1,0 +1,273 @@
+# Kugiri Project Findings (through 22 Dec 2026)
+
+## Summary
+
+Kugiri times Japanese karaoke lyrics in three stages: **Stage A** (global aligner at 20 ms resolution) places every syllable, **Stage B** (boundary model) refines start and end times, and **Stage C** writes the Aegisub `.ass` file. Training uses 20,032 songs (840 h) from Karaoke Mugen with no song or related-version overlap across train, validation (`km_val`, 200 frozen songs, about 57,800 syllables), and test (`km_test`, 300 frozen songs, not yet scored).
+
+**Where quality stands.** Replacing the per-boundary window Stage B model with a joint audio-and-lyrics model cut validation onset MAE from **53.3 ms** (`seed_0`, full run) to **44.4 ms** (`e1`, 1,483 songs, 2,500 steps) on the same Stage A times. The new Stage A rule for repeated lines brought `e1` to **40.8 ms**, and training on all songs brought it down to **35.8 ms** (`v3`, all 20,032 songs, paused at step 15,000 of 93,000). For reference, two human timers disagree by **40.2 ms** onset MAE (and roughly **200 ms** on line ends). On 26 validation songs with an independent second human timing (median shift removed), `e1` was closer than the second human on all 26 songs (20.8 vs 33.0 ms); however, those songs are easier than average and human-vs-human error includes both people's noise, so this does not mean "better than human." The test set (`km_test`) has not been scored yet, and the desktop app still defaults to the older `pilot_v2` model (56.6 ms onset MAE on `km_val`).
+
+**What made the difference.**
+- Moving from a 1 s local window around each Stage A time to a **joint model** reading 25.6 s of audio together with the lyrics, log-mel, Stage A letter probabilities, and compressed hidden states from the Stage A speech model, with no forced order between lines.
+- Fitting a **tree model for duplicate adjacent lines** in Stage A (`tie_model.json`, 6% error in cross-validation vs 14% for the older two-number rule), cutting Stage A validation onset MAE from **66.8 to 62.7 ms**.
+- **Decoding fixes**: reading each line off in one chunk and clamping each end so it cannot pass the next start eliminated end-after-next-start violations (156 → 0) and improved inner-end error (99.8 → 97.2 ms) without changing onset error.
+- **Training stability and throughput**: capping PyTorch GPU memory at 80% held training steady at 75–76 chunks/s (5.3 GB reserved); tying the shard-reader seed to the training step stopped restarts from re-reading the same songs; keeping the PC awake across chained jobs prevented idle sleep.
+
+**What did not work.**
+- Second pass refinement, isotonic step, choosing the Stage A variant by certainty, re-placing free lines, 60 s extraction pieces, and other decoding variants.
+- Averaging overlapping chunks at inference (`v3@5000`: onset MAE 38.4 → 38.0 ms, but line end worsened 127.9 → 132.4 ms).
+- Ensembling `v3@5000` with `e1` (37.8 ms, 95% range −1.70 to +0.37 ms, within noise).
+- `torch.compile` (matched eager loss on one batch, but did not finish compiling a single batch shape in over 4 minutes; speed was never measured).
+- Vocal separation (helped neither stage in the pilot, so the full catalogue was not separated).
+- Adding a GTX 1070 Ti (unsupported by the CUDA 13 PyTorch build and lacks `bfloat16`).
+
+---
+
+## Terms
+
+| Term | Definition |
+|---|---|
+| **Onset** | Start time of a sung syllable (in ms). |
+| **Line end** | End time of the last syllable in a lyric line (in ms). |
+| **MAE** | Mean absolute error (ms) between predicted time and reference time. |
+| **clip500** | Mean absolute error (ms) with each syllable error capped at 500 ms, reducing the effect of multi-second outliers. |
+| **h50 / h100 / h200** | Fraction of syllables whose onset error is within 50 ms / 100 ms / 200 ms. |
+| **Centred** | Onset MAE (ms) after subtracting each song's median signed error, removing constant per-song timing shifts. |
+| **Inner end** | End time of a non-final syllable that is followed by a real pause/gap in the reference timing. |
+
+---
+
+## System Overview and Data
+
+The pipeline and code live in `README.md`, `proposal.md`, `src/kugiri/align/robust.py`, and `src/kugiri/joint/*.py`.
+
+- **Stage A (global aligner, 20 ms):** Pretrained `NextFire/mms-300m-ForcedAligner-karaoke-ja-Latn` emissions decoded in robust mode (`src/kugiri/align/robust.py`):
+  - Extra blank penalty inside lines (`intra_blank_pen = 0.1` nats/frame) keeps lines compact instead of drifting across gaps.
+  - Adjacent identical lines are tested as simultaneous (duet/unison) vs repeated using 19 local alignment features and a fitted tree model (`tie_model.json`). From `E:\kugiri\analysis\tie_train.log` (4,000 training songs, 3,583 pairs, 0 errors): tied share 15.2%, older two-number rule wrong on **14.2%** (`0.1421`). Commit `e8a6f9c` reports **6%** wrong in cross-validation with the fitted model.
+  - Letterless held-note syllables (`"~"`) are placed halfway to the next sung syllable (`mid_empty`).
+  - Per-line confidence scores flag uncertain lines.
+- **Stage B (current joint model, `src/kugiri/joint/`):** 9.3 M weights (`joint_v3_to_15000.log`), trained on **25.6 s chunks** (`CHUNK = 2560` frames at 10 ms) with audio and lyrics processed together (`model.py`, `data.py`):
+  - Audio inputs: 10 ms uint8 log-mel (256 dims, two packed 5 ms 128-bin frames), 20 ms uint8 Stage A letter probabilities (29 classes), and 20 ms uint8 compressed Stage A speech-model hidden states (layers 6, 12, 18, 24 reduced to 128 dims each via PCA = 512 dims, `ssl.py`).
+  - Text inputs: phonetic mora or English letter token IDs (up to 6 tokens per syllable with slot embeddings) plus 8 Stage A scalar features (duration, gap to previous/next syllable, confidence, flag, line-start, line-end, constant 1).
+  - Backbone: 4 bidirectional cross-attention + Conformer-style depthwise conv blocks (`d = 256`, 4 heads, kernel 31, dropout 0.1, RoPE). No order constraint between lines.
+  - Output: per-syllable start and end distributions over all chunk frames, combining `<text, audio>` similarity with a learned Laplace peak prior around Stage A's time plus a flat floor.
+  - Loss: Gaussian cross-entropy (`sigma = 10 ms`, `reach = 4` frames), weighted `start_loss + 0.3 * end_loss`. Training perturbs Stage A inputs (`line_p = 0.08`, `line_ms = 1500`, `unit_p = 0.3`, `unit_ms = 50`) and randomly drops mel bands, emissions (10%), hidden states (10%), confidence (10%), and tokens (2%).
+  - Review marks (`infer.py`): uses the model's own calibrated probability that a start is more than 200 ms off (`p_off`). Comment in `infer.py` notes that on 200 validation songs (`93%` predicted vs `92%` actual), marking lines above `0.1` (`LINE_CHECK`) flags **14%** of lines while catching **77%** of lines with an error over 200 ms (vs Stage A flags: **30%** flagged for **82%** caught).
+- **Stage C:** Rule-based Aegisub `.ass` writer (`src/kugiri/align/write_ass.py`, `src/kugiri/output/`).
+- **Dataset and splits:** Training pool is **20,032 songs (840 h)** (packed in `E:\kugiri\manifest\full_run\pack.log`: `20032/20032 songs packed` at `341x real time`). Off-vocal versions (1,376) are excluded (`proposal.md` §6 Decision 11). `km_val` has 200 frozen songs (~57,800 syllables); `km_test` has 300 frozen songs and has **not** been scored. No train/val/test overlap, and no held-out song has a related version in training.
+- **Earlier metadata / window-model pool:** `E:\kugiri\manifest\full_run\meta.log` processed `21,423/21,523` songs (13,996,196 boundaries, 1,095.8 s). `E:\kugiri\manifest\full_run\train_seed_0.log` excluded 1,490 songs from that 21,423 pool, leaving **19,933** training songs for the older 0.99 M-parameter window model (`-480/+480 ms`, 193 bins, no gap hint). See **To check**.
+
+---
+
+## Validation Results (`km_val`, 200 songs, ~57,800 syllables)
+
+All figures below are on the frozen 200-song `km_val` set unless noted otherwise.
+
+### Onset and end error across models
+
+| Model / Run | Notes | Onset MAE (ms) | clip500 (ms) | Median \|err\| (ms) | h50 | h100 | h200 | >500 ms | >1 s | Centred (ms) | Line end (ms) | Inner end (ms) | Source |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| Stage A (old) | Before duplicate-line tree model | 66.8 | — | — | — | — | — | — | — | — | — | — | measured 21–22 Dec; commit `e8a6f9c` |
+| Stage A v2 | After duplicate-line tree model | 62.7 | — | 26.0 | 0.727 | 0.891 | 0.965 | 827 (1.43%*) | 439 (0.76%*) | — | 150.2 | 168.4** | `val_a3.log`; measured 21–22 Dec |
+| Old Stage B `pilot_v2` | Window model, current app default, on the old Stage A times | 56.6 | — | — | — | — | — | — | — | — | — | — | measured 21–22 Dec |
+| Old Stage B `seed_0` | Window model, full run, on the old Stage A times | 53.3 | — | — | — | — | — | — | — | — | — | — | measured 21–22 Dec; commit `7ef12f7` |
+| Joint `e1`, new Stage A | 1,483 songs, 2,500 steps | 40.8 | 33.9 | 16.5 | 0.824 | 0.931 | 0.982 | 0.68% | 0.36% | 35.5 | 139.4 | — | measured 21–22 Dec; `break_e1_line.txt`; commit `7ef12f7` |
+| Joint `e1`, old Stage A | Same weights, scored on the Stage A times before the repeated-line rule | 44.4 | 34.2 | 16.5 | 0.824 | 0.930 | 0.982 | 0.76% | 0.42% | 39.0 | 144.8 | 104.4 | `joint_e1_ssl.log` |
+| Joint `v3` @ 5,000 | All 20,032 songs | 38.4 | 32.4 | 16.0 | 0.831 | 0.934 | 0.985 | 0.58% | 0.30% | 33.1 | 127.9 | 84.7 | `joint_v3_to_15000.log`; `hist.json` |
+| Joint `v3` @ 10,000 | All 20,032 songs | 36.9 | 31.7 | 15.8 | 0.833 | 0.936 | 0.986 | 0.52% | 0.28% | 31.4 | 121.9 | 77.3 | `joint_v3_to_15000.log`; `hist.json` |
+| Joint `v3` @ 15,000 | All 20,032 songs (paused, `last_15000.pt`) | 35.8 | 31.6 | 15.7 | 0.833 | 0.935 | 0.986 | 0.50% | 0.26% | 30.1 | 117.2 | 80.0 | `joint_v3_to_15000.log`; `hist.json` |
+
+\* Percentages derived from counts in `E:\kugiri\analysis\val_a3.log` divided by `n = 57,811` from `break_e1_line.txt`; exact count of `val_a3.log` syllables was not printed in the file.
+\*\* `val_a3.log` reports `offset MAE gap-only (ms): 168.4` micro (`139.3` macro).
+
+Additional `v3` metrics from `E:\kugiri\refine\joint\v3\hist.json` (line-end and inner-end details):
+
+| Step | line_end (ms) | line_end_clip (ms) | line_end_med (ms) | inner_end (ms) | inner_end_clip (ms) |
+|---:|---:|---:|---:|---:|---:|
+| 5,000 | 127.86 | 98.95 | 55.57 | 84.73 | 80.19 |
+| 10,000 | 121.87 | 97.00 | 54.32 | 77.30 | 73.45 |
+| 15,000 | 117.23 | 95.87 | 53.35 | 80.02 | 74.69 |
+
+`v3` was planned for 93,000 steps and paused on request after the 15,000 checkpoint (`last_15000.pt`); it can be resumed.
+
+### Additional Stage A v2 metrics (`E:\kugiri\analysis\val_a3.log`, 200/200 songs)
+
+| Metric | Micro | Macro |
+|---|---:|---:|
+| Onset P95 (ms) | 161.0 | 205.5 |
+| Onset bias, + = late (ms) | −7.3 | −12.0 |
+| Both-ends ≤ 50 / 100 / 200 ms (gap/line-end) | 30.3% / 56.5% / 79.5% | 31.2% / 57.6% / 80.8% |
+| Both-ends ≤ 50 / 100 / 200 ms (all) | 56.0% / 81.0% / 93.4% | 52.1% / 78.5% / 92.9% |
+| T1 window (−100/+45 ms) | 83.7% | 81.4% |
+| T1 song pass rate | 12.5% | — |
+| Onset > 200 ms (count) | 2,052 | 10.26 / song |
+| Unflagged > 500 ms (count) | 19 | 0.10 / song |
+| Flag recall (> 200 ms) / precision | 84.3% / 22.4% | 80.0% / 19.5% |
+| Line-end P95 / bias (ms) | 484.9 / −52.9 | 417.6 / −51.7 |
+| Needs fix (count; per min) | 11,040; 23.60 / min | 55.20 / song; 25.73 / min |
+
+---
+
+## Earlier Pilot Results (25 held-out songs, `proposal.md` §6)
+
+These results are from the earlier 25-song pilot test set (8,022 onsets) and are **not** directly comparable to `km_val` (200 songs).
+
+| Run | Onset h50 | Onset h100 | Onset h200 | Onset MAE (ms) | Line-end MAE (ms) | Source |
+|---|---:|---:|---:|---:|---:|---|
+| Stage A (NextFire v0) | 73.0% | 88.8% | 95.4% | 104 | 220 | `proposal.md` §6 Decision 10 |
+| Stage A v0 + constant bias | 74.8% | 89.1% | 95.3% | 103 | — | `proposal.md` §6 Decision 10 |
+| Stage A v0 + Stage B v0 | 82.2% | 91.3% | 95.6% | 95 | 216 | `proposal.md` §6 Decision 10 |
+| Stage A v2 (`--mode robust`) | 73.9% | 89.9% | 96.4% | 104 | — | `proposal.md` §6 Decision 13 |
+| Stage B v2 (3 seeds, no gap hint, on A v2) | 82.9% | 92.5% | 96.9% | 94.5 | 199 | `proposal.md` §6 Decision 16 |
+
+Key pilot decisions from `proposal.md` §6:
+- **No gap hint (Decision 14):** Hiding Karaoke Mugen gap syllables cost −0.4 ms onset MAE (95% CI −1.1 to +0.4 ms; 3-seed ensemble without hint vs 1 seed with hint), so plain-lyrics input became default.
+- **No separate line-end head (Decision 15):** Did not beat the joint head on val.
+- **Vocal separation (Decision 12):** Did not help either stage in the pilot, so the full catalogue was not separated.
+- **Internal 25-song val during `seed_0` full training (`E:\kugiri\manifest\full_run\train_seed_0.log`):** 17,060 boundaries; Stage A baseline 61.2 ms onset / 139.8 ms end / 142.7 ms line end. After 30 epochs, `seed_0` reached 50.3 ms onset MAE (best epoch-end 50.0 ms at epoch 26) and **49.4 ms** after val decoding tuning (`median`, `iters=2`, `monotone=False`).
+
+---
+
+## Human Agreement (Ceiling Reference)
+
+| Comparison | Set | Onset MAE (ms) | h50 | h100 | h200 | Line-end MAE (ms) | Source |
+|---|---|---:|---:|---:|---:|---:|---|
+| Human vs human | 1,195 independent pairs | 40.2 (P95: 120) | 80.0% | 93.5% | 98.2% | ~200 | measured 21–22 Dec; `proposal.md` §6 Decisions 9, 15 |
+| Second human (centred) | 26 `km_val` songs, 4,469 syllables | 33.0 | — | — | — | — | measured 21–22 Dec |
+| Stage A (centred) | Same 26 songs | 33.3 | — | — | — | — | measured 21–22 Dec |
+| Joint `e1` (centred) | Same 26 songs | 20.8 | — | — | — | — | measured 21–22 Dec |
+
+`e1` was closer than the second human on all 26 songs. **Caveats:** those 26 songs are easier than average, and human-vs-human error contains the timing noise of both people, so this result does **not** establish "better than human."
+
+---
+
+## Whole-Chain Comparison (20 harder `km_val` songs)
+
+On 20 harder-than-average validation songs (measured 21–22 Dec):
+
+| Chain | Onset MAE (ms) | Difference vs `e1` (95% range) |
+|---|---:|---|
+| Stage A (old) | 74.3 | — |
+| Old Stage B `pilot_v2` | 64.8 | `e1 − pilot_v2`: **−9.3 ms** (−15.9 to −1.5) |
+| Old Stage B `seed_0` | 56.5 | `e1 − seed_0`: **−1.0 ms** (−6.6 to +6.4) |
+| Joint `e1` | 55.5 | — |
+
+`e1` clearly beats `pilot_v2` on these songs. `e1` and `seed_0` are not distinguishable on only 20 songs.
+
+---
+
+## Why the Old Window Model Hit a Wall & Error Breakdown of `e1`
+
+The older Stage B model inspected a short 1 s window (`±480 ms`) around each Stage A time independently. Mean onset error is dominated by roughly **1%** of syllables that are off by seconds, overlapping singers, and constant per-song shifts from human label noise.
+
+From `E:\kugiri\analysis\break_e1_line.txt` (`n = 57,811`, MAE **40.8 ms**, clip500 **33.9 ms**, bias **−1.6 ms**, |med| **16.5 ms**, p90 **79 ms**, p95 **117 ms**, p99 **333 ms**, h50 **0.824**, h100 **0.931**, h200 **0.982**, >500 **0.68%**, >1 s **0.36%**):
+
+### Error distribution by magnitude
+
+| Error bucket (ms) | Share of syllables | Share of total error |
+|---|---:|---:|
+| (0, 50] | 82.41% | 32% |
+| (50, 100] | 10.65% | 18% |
+| (100, 200] | 5.16% | 17% |
+| (200, 500] | 1.11% | 8% |
+| (500, 1000] | 0.31% | 6% |
+| > 1000 | 0.36% | 20% |
+
+Roughly **0.67%** of syllables (> 500 ms) produce **26%** of the total onset error (`0.36%` > 1 s alone produce **20%**).
+
+### Error breakdown by line type
+
+| Line type | Share of units | Share of error | MAE (ms) | > 500 ms (count) | Lines | `bad` (count)* |
+|---|---:|---:|---:|---:|---:|---:|
+| `plain` | 83.5% | 62% | 30.5 | 81 | 4,667 | 43 |
+| `overlap` | 6.5% | 15% | 94.5 | 125 | 448 | 50 |
+| `dup+overlap` | 1.9% | 8% | 170.8 | 105 | 137 | 30 |
+| `dup+plain` | 3.0% | 7% | 92.9 | 38 | 271 | 18 |
+| `english` | 4.2% | 6% | 62.5 | 33 | 418 | 19 |
+| `dup+english` | 0.9% | 1% | 66.3 | 9 | 142 | 3 |
+
+\* `bad`: lines with at least one start more than 500 ms off.
+
+Sum of `>500 ms` counts across the six categories is `391` (`391 / 57,811 = 0.68%`). In several of the largest examples, the hand reference timing itself appears shifted by **3–4 s** — for instance, song `a2944cf0` (`Wow oh Wow oh oh`, lines 0–2 in `dup+plain`) has Stage A errors of roughly +2.5 to +3.6 s and joint `e1` errors tightly clustered around +3.53 to +3.65 s on the shown syllables. **This is only a suspicion; nobody has listened to those songs.**
+
+---
+
+## Decoding Fixes and Rejected Ideas
+
+### Adopted decoding fix (commit `3bef42a`)
+
+Reading each line off inside a single chunk (`LINE_MARGIN = 100` frames = 1 s on each side when possible, `src/kugiri/joint/data.py`) plus clamping every end so it cannot pass the next start (`src/kugiri/joint/decode.py`, `src/kugiri/joint/train.py`):
+- Cases of an end after the next start: **156 → 0**.
+- Inner-end MAE: **99.8 → 97.2 ms**.
+- Onset MAE: unchanged.
+
+### Chunk-averaging and two-model test (`E:\kugiri\analysis\tta.log`, 200 songs, 177 s)
+
+| Variant | Onset MAE | clip500 | med | h50 / h100 / h200 | >500 / >1s | Centred | Line end | Inner end | vs `base` (95% range) |
+|---|---:|---:|---:|---|---|---:|---:|---:|---|
+| `base` (`v3@5000`) | 38.4 | 32.4 | 16.0 | .831 / .934 / .985 | 0.58% / 0.30% | 33.1 | 127.9 | 84.7 | +0.00..+0.00 |
+| `avg hop1280` | 38.0 | 32.4 | 16.0 | .831 / .934 / .985 | 0.57% / 0.29% | 32.7 | 132.4 | 85.7 | −0.80..−0.02 |
+| `geo hop1280` | 38.3 | 32.4 | 16.0 | .830 / .934 / .985 | 0.58% / 0.30% | 33.0 | 137.1 | 86.4 | −0.96..+0.71 |
+| `avg hop640` | 38.0 | 32.4 | 16.0 | .831 / .934 / .985 | 0.57% / 0.29% | 32.7 | 131.1 | 85.2 | −0.76..−0.02 |
+| `best hop640` | 38.8 | 32.5 | 16.0 | .830 / .934 / .985 | 0.59% / 0.31% | 33.5 | 126.8 | 85.3 | +0.02..+1.01 |
+| `two models` (`v3@5000` + `e1`) | 37.8 | 32.5 | 16.1 | .831 / .934 / .984 | 0.56% / 0.30% | 32.5 | 130.0 | 84.6 | −1.70..+0.37 |
+| `two models avg640` | 37.8 | 32.5 | 16.1 | .831 / .934 / .985 | 0.56% / 0.30% | 32.5 | 133.8 | 85.0 | −1.64..+0.33 |
+
+### Other tried and rejected ideas
+
+- **Second pass** refinement (`passes > 1`), **isotonic step**, **choosing Stage A variant by certainty**, **re-placing free lines**, **60 s extraction pieces**, and **other decoding variants** — all rejected.
+- **`torch.compile`** (`E:\kugiri\analysis\bench_compile.log`): eager baseline measured **70 chunks/s**, peak **4.34 GB** (shapes `[96, 128, 160]`, pass 0 took 7 s; warning: `Not enough SMs to use max_autotune_gemm mode`). Loss matched on one batch, but compiling did not finish one batch shape in over 4 minutes on this PC; compiled speed was never measured.
+- **GTX 1070 Ti**: considered and rejected (no support in the CUDA 13 build of PyTorch, no `bfloat16`).
+
+---
+
+## Speed, Operations, and App Status
+
+- **Training throughput (`E:\kugiri\manifest\old_runs\joint_v3_to_15000.log`):**
+  - Before step 5,000 (no GPU memory cap, no wait logging): started at 76–77 chunks/s, dropped to 33–34 chunks/s around steps 2,719–2,968 while a `torch.compile` check used the same GPU, and ended near 46–48 chunks/s (step 4,973: 46 chunks/s).
+  - After resuming at step 5,000 with `torch.cuda.set_per_process_memory_fraction(0.8)` (`src/kugiri/joint/train.py`, commit `9745693`): wait time for data readers was **0–2%** (mostly **1%**, after the initial 71% warm-up read), confirming data loading is not the bottleneck. GPU memory peaked briefly at **6.2 GB** (steps 5,215–5,257) and settled at **5.3 GB** reserved from step 9,966 onward. Throughput dipped to 35–39 chunks/s during steps 5,925–6,312 while the chunk-averaging test used the same GPU and otherwise ran steadily at **75–76 chunks/s**.
+  - A full GPU pushing allocations into system RAM on Windows is the **likely, unproven** cause of the earlier slowdown.
+  - Any other concurrent GPU job halves training speed.
+- **Operational lessons:**
+  - On 22 Dec, the PC slept from **02:05 to 06:48** (4 h 43 min lost) because no process held it awake between two jobs. Fixed with `python -m kugiri.keepawake --pid` (commit `b5acf8d`).
+  - A restarted run re-read the same training songs until the shard-reader seed was tied to the step (`seed = a.seed + step`, commit `0811118`).
+- **Hidden-state extraction / packing:** `E:\kugiri\manifest\full_run\pack.log` completed `20,032/20,032` songs at **341x real time**. `E:\kugiri\manifest\full_run\ssl_sub.log` shows **248x real time** at 1,706/2,725 songs (no final line).
+- **Desktop app:** A fresh-install test as a new user succeeded (17 lines, 1 marked `CHECK`, 13 min while competing with another GPU job). The app still uses `pilot_v2` by default.
+
+---
+
+## Small tests of new ideas
+
+Results to be added.
+
+---
+
+## Open Decisions
+
+- Publish location for the exported joint model (~21 MB).
+- Code licence (currently `TBD` in `README.md`; model weights planned as CC BY-NC-SA 4.0).
+- Final scoring on `km_test` (300 frozen songs, still untouched).
+- Whether to resume `v3` from `last_15000.pt` (planned 93,000 steps) or wait for the small tests started on 22 Dec around 08:30.
+
+---
+
+## Where the remaining error is (`v3` at step 15,000)
+
+Checked on `km_val` and on 256 other songs (`dev`). `v3` was trained on the `dev` songs, so its figures there are flattering.
+
+| | `km_val` | `dev` |
+|---|---:|---:|
+| Onset MAE (ms) | 35.8 | 46.1 |
+| Share of the error in lines with a start > 500 ms off, where Stage A was also > 500 ms off | 19.5% | 44.5% |
+| Same, but Stage A was right and the model moved it | 1.8% | 2.1% |
+| Lines moved as one piece / broken up (share of the error) | 4.0% / 17.3% | 3.7% / 42.9% |
+
+The big mistakes come from Stage A, and most are lines of which only a part was dragged away or squashed. Training
+only practises whole lines moved and single syllables shaken, never torn lines. The small tests start from this.
+
+## Notes and open checks
+
+- Nobody has listened to the songs whose hand timing looks shifted by 3–4 s (for example `a2944cf0`).
+- The cause of the slow drop in training speed before step 5,000 is likely memory pressure, not proven.
+- `e1` against `seed_0` on 20 songs is inconclusive (−1.0 ms, −6.6 to +6.4).
+- Song counts differ by purpose: 19,933 (window model `seed_0`), 20,032 (joint model); commit `7ef12f7` says 21,000 in round terms, which is too high.
+- The README gives about 12 MB for the fine-timing model (window model) and about 21 MB for the joint one; update it when the default changes.
