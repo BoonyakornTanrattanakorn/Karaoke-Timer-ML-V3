@@ -365,12 +365,45 @@ percentile), and 2.7% are more than 40 ms off. Container format, upload year, ti
 
 No kind holds a large part of the error, and nearly all have a bias close to 0, so there is nothing to correct by a rule.
 
+### Last round of small tests
+
+Same baseline and songs as the first table (456 songs, 46.6 ms):
+
+| Idea | nll change | Onset MAE (ms) | MAE change | Verdict |
+|---|---|---:|---:|---|
+| Extra input: what gets louder, at 5 ms steps | 0.000 (-0.003 to +0.004) | 46.9 | +0.2 (-0.3 to +0.8) | no gain |
+| Each song's constant shift removed from the training targets | +0.026 (+0.015 to +0.037) | 47.3 | +0.7 (-0.1 to +1.7) | no gain, worse nll |
+| Loosely timed songs used five times less often | +0.011 (+0.003 to +0.019) | 46.7 | 0.0 (-0.7 to +0.8) | no gain |
+
+- **More weight on English syllables** (2,000 steps from `v3`): 36.7 ms on `km_val` against 35.8 for `v3` and 36.5 for the plain
+  cool-down. No gain. Its `dev` figure is not comparable, because `v3` was trained on those songs.
+- **Reading times off the model:** 11 other settings of the decoder (smoothing, median window, smallest gap, temperature)
+  change the MAE by -0.1 to +0.4 ms. The shipped setting stays.
+- **Overlaps hold the big misses.** Lines that overlap another one by more than 300 ms are 7% of the syllables on `km_val` and
+  about 11% on `dev`, and average 85 and about 220 ms. All other lines average 32 and 31 ms.
+
+### A rough hint from the user (simulated, `hint2.py`)
+
+What if the user gives a rough start for the wrong lines and the model times them again? Simulated for lines marked CHECK that
+were over 500 ms off on average, with a hint about 200 or 500 ms off (standard deviation):
+
+| Songs | Lines hinted | No hint (ms) | Hint +-200 ms | Hint +-500 ms |
+|---|---:|---:|---:|---:|
+| `km_val` (`v3`) | 45 in 27 songs | 35.8 | 35.2 (-2.6 to +1.6 on the change) | 35.0 (-2.5 to +0.7) |
+| `dev` (baseline) | 167 in 56 songs | 51.9 | 41.2 (-26.3 to -1.9) | 41.9 (-25.7 to -1.3) |
+
+- A hint that is half a second off is about as good as one that is 0.2 s off.
+- CHECK marks nearly all of these lines: 45 of 48 on `km_val`, 167 of 178 on `dev`.
+- Hints on lines that are already right do harm (`km_val` +1.7 to +5.9 ms), so only wrong lines should be hinted.
+- The gain on `km_val` is within chance. Not in the app.
+
 ---
 
 ## Open Decisions
 
 - Closed on 22 Dec: the code is MIT, the model weights CC BY-NC-SA 4.0. They are published at `boonyakorn-tan/kugiri` on Hugging Face.
-- Closed on 22 Dec: `v3` is final as paused at step 15,000. `last_15000.pt` is kept, so the run could still go on.
+- Reopened on 22 Dec: `v3` continues from step 15,000 to 93,000 in `E:\kugiri\refine\joint\v3_full`. The app keeps the
+  model of step 15,000 until the new one is shown to be better on `km_val`.
 
 ---
 
