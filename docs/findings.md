@@ -4,7 +4,7 @@
 
 Kugiri times Japanese karaoke lyrics in three stages: **Stage A** (global aligner at 20 ms resolution) places every syllable, **Stage B** (boundary model) refines start and end times, and **Stage C** writes the Aegisub `.ass` file. Training uses 20,032 songs (840 h) from Karaoke Mugen with no song or related-version overlap across train, validation (`km_val`, 200 frozen songs, about 57,800 syllables), and test (`km_test`, 300 frozen songs, scored once at the end).
 
-**Where quality stands.** Replacing the per-boundary window Stage B model with a joint audio-and-lyrics model cut validation onset MAE from **53.3 ms** (`seed_0`, full run) to **44.4 ms** (`e1`, 1,483 songs, 2,500 steps) on the same Stage A times. The new Stage A rule for repeated lines brought `e1` to **40.8 ms**, and training on all songs brought it down to **35.8 ms** (`v3`, all 20,032 songs, paused at step 15,000 of 93,000). For reference, two human timers disagree by **40.2 ms** onset MAE (and roughly **200 ms** on line ends). On 26 validation songs with an independent second human timing (median shift removed), `e1` was closer than the second human on all 26 songs (20.8 vs 33.0 ms); however, those songs are easier than average and human-vs-human error includes both people's noise, so this does not mean "better than human." **Final test:** on the 300 `km_test` songs, scored once, `v3` at step 15,000 is **47.7 ms** off against **74.4 ms** for the previous default `pilot_v2`. It is now the default (`data/refine/joint_v3/model.pt`, 19.8 MB).
+**Where quality stands.** Replacing the per-boundary window Stage B model with a joint audio-and-lyrics model cut validation onset MAE from **53.3 ms** (`seed_0`, full run) to **44.4 ms** (`e1`, 1,483 songs, 2,500 steps) on the same Stage A times. The new Stage A rule for repeated lines brought `e1` to **40.8 ms**, and training on all songs brought it down to **35.8 ms** (`v3`, all 20,032 songs, step 15,000; training on to step 93,000 did not clearly improve it). For reference, two human timers disagree by **40.2 ms** onset MAE (and roughly **200 ms** on line ends). On 26 validation songs with an independent second human timing (median shift removed), `e1` was closer than the second human on all 26 songs (20.8 vs 33.0 ms); however, those songs are easier than average and human-vs-human error includes both people's noise, so this does not mean "better than human." **Final test:** on the 300 `km_test` songs, scored once, `v3` at step 15,000 is **47.7 ms** off against **74.4 ms** for the previous default `pilot_v2`. It is now the default (`data/refine/joint_v3/model.pt`, 19.8 MB).
 
 **What made the difference.**
 - Moving from a 1 s local window around each Stage A time to a **joint model** reading 25.6 s of audio together with the lyrics, log-mel, Stage A letter probabilities, and compressed hidden states from the Stage A speech model, with no forced order between lines.
@@ -108,7 +108,7 @@ Additional `v3` metrics from `E:\kugiri\refine\joint\v3\hist.json` (line-end and
 | 10,000 | 121.87 | 97.00 | 54.32 | 77.30 | 73.45 |
 | 15,000 | 117.23 | 95.87 | 53.35 | 80.02 | 74.69 |
 
-`v3` was planned for 93,000 steps and paused on request after the 15,000 checkpoint (`last_15000.pt`); it can be resumed.
+`v3` was planned for 93,000 steps and paused on request after the 15,000 checkpoint (`last_15000.pt`). It was resumed and finished on 22 Dec, see "The full 93,000 steps".
 
 ### Additional Stage A v2 metrics (`E:\kugiri\analysis\val_a3.log`, 200/200 songs)
 
@@ -402,10 +402,54 @@ were over 500 ms off on average, with a hint about 200 or 500 ms off (standard d
 ## Open Decisions
 
 - Closed on 22 Dec: the code is MIT, the model weights CC BY-NC-SA 4.0. They are published at `boonyakorn-tan/kugiri` on Hugging Face.
-- Reopened on 22 Dec: `v3` continues from step 15,000 to 93,000 in `E:\kugiri\refine\joint\v3_full`. The app keeps the
-  model of step 15,000 until the new one is shown to be better on `km_val`.
+- Closed on 22 Dec: `v3` was trained to step 93,000 and is not clearly better, so the app keeps the model of step 15,000
+  unless the user decides otherwise (see "The full 93,000 steps").
 
 ---
+
+## The full 93,000 steps (22 Dec)
+
+`v3` was continued from step 15,000 to 93,000 on all 20,032 songs (`E:\kugiri\refine\joint\v3_full`, 15:50 to 20:36, no crashes).
+**It did not get clearly better.** All figures are on `km_val`, in ms.
+
+| Step | Start MAE | Capped at 500 | Median | Within 50 ms | Over 500 ms | Line end MAE | Line end capped |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 15,000 | 35.8 | 31.6 | 15.7 | 83.3% | 0.50% | 117.2 | 95.9 |
+| 20,000 | 36.4 | 31.5 | 15.7 | 83.5% | 0.52% | 117.1 | 95.7 |
+| 25,000 | 36.0 | 31.2 | 15.3 | 83.6% | 0.51% | 117.7 | 96.1 |
+| 30,000 | 35.8 | 31.1 | 15.8 | 83.6% | 0.47% | 115.9 | 93.9 |
+| 35,000 | 34.8 | 31.1 | 15.7 | 83.8% | 0.43% | 114.2 | 92.8 |
+| 40,000 | 35.6 | 31.2 | 15.6 | 83.6% | 0.46% | 115.1 | 93.6 |
+| 45,000 | 34.9 | 30.9 | 15.6 | 83.9% | 0.45% | 113.5 | 92.8 |
+| 50,000 | 35.1 | 30.9 | 15.7 | 83.6% | 0.46% | 113.7 | 94.4 |
+| 55,000 | 35.3 | 31.0 | 15.7 | 83.6% | 0.45% | 110.9 | 92.1 |
+| 60,000 | 35.7 | 31.0 | 15.8 | 83.7% | 0.44% | 114.6 | 93.5 |
+| 65,000 | 35.7 | 31.5 | 16.0 | 83.4% | 0.46% | 114.8 | 95.2 |
+| 70,000 | 35.2 | 31.3 | 16.0 | 83.3% | 0.45% | 114.4 | 94.3 |
+| 75,000 | 35.1 | 31.3 | 15.9 | 83.4% | 0.46% | 116.5 | 95.9 |
+| 80,000 | 35.3 | 31.5 | 16.1 | 83.2% | 0.44% | 117.2 | 97.3 |
+| 85,000 | 35.6 | 31.4 | 16.0 | 83.3% | 0.44% | 116.4 | 96.3 |
+| 90,000 | 35.3 | 31.4 | 16.1 | 83.2% | 0.43% | 116.6 | 96.8 |
+| 93,000 | 35.4 | 31.5 | 16.1 | 83.2% | 0.43% | 117.5 | 97.4 |
+
+Song by song against step 15,000 (`listen/vs.py`, `vs_best.py`; 95% range from resampling songs):
+
+| Change against step 15,000 | Step 93,000 (the planned end) | Step 35,000 (lowest start MAE) |
+|---|---:|---:|
+| Start MAE | -0.5 (-2.2 to +1.2) | -1.1 (-2.6 to +0.3) |
+| Start, capped at 500 | -0.1 (-0.9 to +0.6) | -0.5 (-1.2 to +0.0) |
+| Starts within 50 ms (points) | -0.1 (-0.8 to +0.8) | +0.5 (-0.0 to +1.3) |
+| Starts over 500 ms off (points) | -0.07 (-0.15 to +0.00) | -0.07 (-0.14 to -0.02) |
+| Line end MAE | +0.2 (-4.5 to +4.8) | -3.0 (-7.1 to +1.1) |
+| Line end, capped at 500 | +1.6 (-1.2 to +4.1) | -3.1 (-4.9 to -1.3) |
+| Songs better / worse | 97 / 103 | 114 / 86 |
+
+- The planned end is level with step 15,000. Median and line ends were best around steps 25,000 to 55,000 and then drifted
+  back a little, which looks like mild overfitting.
+- Step 35,000 looks slightly better, but it was picked as the best of 16 later checkpoints on these same songs, so its
+  figures and ranges are too favourable. No unused songs were left to check it on: `dev` was trained on and `km_test` is kept closed.
+- More steps with the same model and data are not worth another run. Most of the big mistakes come from Stage A (next section).
+- Files: `model.pt` (step 93,000) and `model_best.pt` (step 35,000). Neither is in the app or on Hugging Face.
 
 ## Where the remaining error is (`v3` at step 15,000)
 
