@@ -53,6 +53,21 @@ def test_which_sound_player_is_used(monkeypatch, platform, have, want):
     assert FL.Player.command() == want and FL.Player.available() == (want is not None)
 
 
+@pytest.mark.parametrize("card", [False, True])
+def test_no_cuda_question_reaches_the_driver_without_a_card(monkeypatch, card):
+    """On Windows without the NVIDIA driver PyTorch crashes on it (seen on GitHub's Windows machines)."""
+    torch = pytest.importorskip("torch")
+    from transformers.utils.import_utils import is_cuda_stream_capturing
+
+    from kugiri.align.nextfire import no_cuda_guard
+
+    asked = []
+    monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: bool(asked.append(1)))
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: card)
+    no_cuda_guard()
+    assert is_cuda_stream_capturing() is False and bool(asked) is card
+
+
 def test_play_and_stop_with_a_command_line_player(tmp_path, monkeypatch):
     monkeypatch.setattr(FL.sys, "platform", "linux")
     monkeypatch.setattr(FL.Player, "command", staticmethod(lambda: [sys.executable, "-c", "import time; time.sleep(60)"]))

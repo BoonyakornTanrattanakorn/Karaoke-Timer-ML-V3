@@ -116,6 +116,17 @@ def syllable_letters(text: str, group: MoraGroup | None = None) -> str:
 # --------------------------------------------------------------------------------------
 
 
+def no_cuda_guard() -> None:
+    """Without a usable NVIDIA card, answer "is CUDA capturing a graph?" here instead of in PyTorch.
+
+    transformers 5 asks it on every forward pass, also on the CPU. PyTorch's CUDA build for Windows (2.15) passes the
+    question on to the NVIDIA driver, and on a PC without that driver the whole program crashes (access violation)."""
+    import torch
+
+    if not torch.cuda.is_available():
+        torch.cuda.is_current_stream_capturing = lambda: False
+
+
 def load_audio_16k(path: str | Path) -> np.ndarray:
     """Any-rate audio file -> mono float32 16 kHz (torchaudio resample, as yohane)."""
     import torch
@@ -179,6 +190,7 @@ class NextFireEmitter:
             return
         from transformers import Wav2Vec2ForCTC, Wav2Vec2Processor
 
+        no_cuda_guard()
         self._processor = Wav2Vec2Processor.from_pretrained(self.model_id)
         model = Wav2Vec2ForCTC.from_pretrained(self.model_id)
         # Half precision on CUDA: full precision needs over 8 GB for a ~5 min song and then crawls in

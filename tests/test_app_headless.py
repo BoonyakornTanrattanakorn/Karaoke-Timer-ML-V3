@@ -16,6 +16,7 @@ from kugiri.app.__main__ import main as app_main
 @pytest.fixture
 def ready(monkeypatch, tmp_path):
     """An app folder in which everything is already installed, and a fake engine."""
+    monkeypatch.setattr(sys, "platform", "win32")  # the ffmpeg of the download list is a Windows build
     home = tmp_path / "home"
     aligner = {"config.json": b"{}", "vocab.json": b"{}"}
     m = make_manifest("http://127.0.0.1:1", aligner, b"zip")
@@ -32,7 +33,6 @@ def ready(monkeypatch, tmp_path):
     monkeypatch.delenv("KUGIRI_REFINER", raising=False)
     monkeypatch.setattr(H, "load_manifest", lambda: m)
     monkeypatch.setattr("kugiri.app.ffmpeg.shutil.which", lambda n: None)
-    monkeypatch.setattr(sys, "platform", "win32")
     monkeypatch.setattr("kugiri.config.DATA_DIR", tmp_path / "nodata")
     calls = []
 
