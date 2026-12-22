@@ -13,6 +13,15 @@ You need a song (any audio or video file), its lyrics, and one of these computer
 | **Linux** | 64-bit Intel/AMD PC with a desktop, glibc 2.28 or newer (Ubuntu 20.04, Debian 11, Fedora 29 or newer) | both; NVIDIA cards are used by themselves |
 | **macOS** | macOS 14 or newer on Apple Silicon (M1 or newer); not on Intel Macs | processor only |
 
+**Shortest way:** get the installer from the [latest release](https://github.com/BoonyakornTanrattanakorn/Karaoke-Timer-ML-V3/releases/latest).
+It downloads Kugiri, adds it to your applications and starts it; run a newer installer to update.
+
+- **Windows:** download `install.ps1`, right-click it and choose **Run with PowerShell**.
+- **Linux, macOS:** open a terminal and paste
+  `curl -LsSf https://github.com/BoonyakornTanrattanakorn/Karaoke-Timer-ML-V3/releases/latest/download/install.sh | sh`
+
+Or without the installer (steps 2 to 4 are the same for both):
+
 1. **Download** the source code ZIP of the
    [latest release](https://github.com/BoonyakornTanrattanakorn/Karaoke-Timer-ML-V3/releases/latest) and extract it. Then start
    Kugiri, the same way every time:
