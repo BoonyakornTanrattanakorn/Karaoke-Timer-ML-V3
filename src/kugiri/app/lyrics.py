@@ -57,6 +57,15 @@ class Romanizer(Protocol):
     def romanize(self, japanese: str) -> str: ...
 
 
+@dataclass(frozen=True)
+class Suggestion:
+    """A change only a person can decide on: ``beddo`` -> ``BED``."""
+
+    old: str  # word(s) exactly as they stand in ``LyricLine.text``
+    new: str
+    why: str = ""  # short, plain words
+
+
 @dataclass
 class LyricLine:
     original: str
@@ -64,6 +73,7 @@ class LyricLine:
     kind: str  # plain | cleaned | converted | removed
     note: str = ""  # what was done, in plain words
     warn: str = ""  # something the user should look at
+    suggestions: list[Suggestion] = field(default_factory=list)  # not applied; offered in the review window
 
     @property
     def changed(self) -> bool:
@@ -81,7 +91,7 @@ class PreparedLyrics:
 
     @property
     def needs_review(self) -> bool:
-        return any(ln.changed or ln.warn for ln in self.lines)
+        return any(ln.changed or ln.warn or ln.suggestions for ln in self.lines)
 
     def counts(self) -> dict[str, int]:
         c = {"plain": 0, "cleaned": 0, "converted": 0, "removed": 0}

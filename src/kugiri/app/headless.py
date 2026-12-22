@@ -13,6 +13,7 @@ import threading
 import time
 from pathlib import Path
 
+from kugiri.app import guidelines as GL
 from kugiri.app import lyrics as LY
 from kugiri.app import provision as PV
 from kugiri.app import refiner as RF
@@ -38,6 +39,10 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--verbose", action="store_true",
                     help="also print the details the window shows with 'Show details': device, models, time per step, "
                          "progress, log records of the program's parts")
+    ap.add_argument("--no-km-rules", action="store_true",
+                    help="do not follow the Karaoke Mugen guide (spelling of the lyrics, layout of the file)")
+    ap.add_argument("--accept-suggestions", action="store_true",
+                    help="also take the spelling changes the guide only suggests")
     add_prop_arguments(ap)  # --title, --timing-by, ...: the script properties written to the .ass file
     return ap
 
@@ -113,9 +118,20 @@ def main(argv: list[str] | None = None) -> int:
             print(f"error: {a.out} exists (use --overwrite)", file=sys.stderr)
             return 1
         prepared = LY.prepare_lyrics(LY.read_text_file(a.lyrics))
+        sung_as: dict[str, str] = {}
+        if not a.no_km_rules:
+            prepared = GL.apply_guidelines(prepared)
+            if a.accept_suggestions:
+                sung_as = GL.readings([s for ln in prepared.lines for s in ln.suggestions])
+                prepared = GL.accept_all(prepared)
         for ln in prepared.lines:
             if ln.changed:
                 print(f"  {ln.note}: {ln.original!r} -> {ln.text!r}" if ln.text else f"  {ln.note}", file=sys.stderr)
+            if not a.accept_suggestions:
+                for s in ln.suggestions:
+                    print(f"  suggestion: {s.old} -> {s.new} ({s.why})", file=sys.stderr)
+            if ln.warn:
+                print(f"  warning: {ln.text!r}: {ln.warn}", file=sys.stderr)
         from kugiri.app.provision import aligner_ready_dir
         from kugiri.app.ffmpeg import find_ffmpeg
 
@@ -125,7 +141,7 @@ def main(argv: list[str] | None = None) -> int:
             print("error: ffmpeg or the aligner model is missing", file=sys.stderr)
             return 2
         job = Job(a.song, prepared.sung, a.out, ff, al, a.device or settings.device, status.refiner.path,
-                  status.refiner.note, props_from_args(a))
+                  status.refiner.note, props_from_args(a), km_rules=not a.no_km_rules, readings=sung_as)
         result = Engine().run(job, post=pr.post, cancel=cancel)
     except Cancelled:
         print("cancelled", file=sys.stderr)

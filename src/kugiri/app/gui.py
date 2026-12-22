@@ -20,6 +20,7 @@ from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
 from kugiri.app import dropping as DR
+from kugiri.app import guidelines as GL
 from kugiri.app import lyrics as LY
 from kugiri.app import provision as PV
 from kugiri.app import refiner as RF
@@ -109,16 +110,115 @@ def show_in_folder(path: Path) -> None:
 # --------------------------------------------------------------------------------------
 
 
+class Tooltip:
+    """A small note beside the pointer while it rests on ``widget``."""
+
+    def __init__(self, widget: tk.Misc, text: str):
+        self.widget, self.text, self.win = widget, text, None
+        widget.bind("<Enter>", self.show, add="+")
+        for event in ("<Leave>", "<ButtonPress>", "<MouseWheel>", "<Destroy>"):
+            widget.bind(event, self.hide, add="+")
+
+    def show(self, _e=None) -> None:
+        self.hide()
+        self.win = tk.Toplevel(self.widget)
+        self.win.wm_overrideredirect(True)
+        tk.Label(self.win, text=self.text, background="#ffffff", relief="solid", borderwidth=1, font=F(9),
+                 wraplength=360, justify="left", padx=6, pady=3).pack()
+        self.win.wm_geometry(f"+{self.widget.winfo_rootx()}+{self.widget.winfo_rooty() + self.widget.winfo_height() + 2}")
+
+    def hide(self, _e=None) -> None:
+        if self.win is not None:
+            win, self.win = self.win, None
+            try:
+                win.destroy()
+            except tk.TclError:
+                pass
+
+
+class FlowFrame(ttk.Frame):
+    """Puts its ``items`` side by side and starts a new line when the next one would not fit."""
+
+    def __init__(self, parent: tk.Misc, gap: int = 4):
+        super().__init__(parent, width=1, height=1)
+        self.items: list[tk.Misc] = []
+        self.gap = gap
+        self.bind("<Configure>", self.arrange, add="+")
+
+    def add(self, w: tk.Misc) -> None:
+        self.items.append(w)
+        w.place(x=0, y=0)
+        w.bind("<Configure>", self.arrange, add="+")  # a button whose text changed takes another width
+        self.arrange()
+
+    def arrange(self, _e=None) -> None:
+        width = self.winfo_width()
+        x = y = line = 0
+        for w in self.items:
+            ww, hh = w.winfo_reqwidth(), w.winfo_reqheight()
+            if x and width > 1 and x + ww > width:
+                x, y, line = 0, y + line + self.gap, 0
+            w.place_configure(x=x, y=y)
+            x, line = x + ww + self.gap, max(line, hh)
+        if int(str(self.cget("height"))) != y + line:
+            self.configure(height=y + line)
+
+
+class Offer:
+    """One suggestion button of one line. ``state``: open (can be used), used (can be undone) or gone."""
+
+    def __init__(self, row: int, var: tk.StringVar, suggestion: LY.Suggestion):
+        self.row, self.var, self.suggestion = row, var, suggestion
+        self.key = (suggestion.old, suggestion.new)
+        self.button: ttk.Button | None = None
+        self.used = False
+        self.before = self.after = ""  # the field around the last use, so that undo can restore it exactly
+        self.state = "open"
+
+    def refresh(self) -> None:
+        s, text = self.suggestion, self.var.get()
+        if self.used and GL.accept(text, LY.Suggestion(s.new, s.old)) != text:
+            self.state = "used"
+        elif GL.accept(text, s) != text:
+            self.used, self.state = False, "open"
+        else:
+            self.state = "gone"
+        if self.button is not None:
+            mark = "\u2713 " if self.state == "used" else ""
+            self.button.configure(text=f"{mark}{s.old} \u2192 {s.new}",
+                                  style="Used.Small.TButton" if self.state == "used" else "Small.TButton")
+            self.button.state(["disabled"] if self.state == "gone" else ["!disabled"])
+
+    def use(self) -> None:
+        if self.state == "open":
+            self.before = self.var.get()
+            self.after = GL.accept(self.before, self.suggestion)
+            self.used = True
+            self.var.set(self.after)
+
+    def undo(self) -> None:
+        if self.state == "used":
+            text, s = self.var.get(), self.suggestion
+            self.used = False
+            # untouched since: restore it (a word that already was ``new`` before stays)
+            self.var.set(self.before if text == self.after else GL.accept(text, LY.Suggestion(s.new, s.old)))
+
+
 class LyricsPreview(tk.Toplevel):
     """Modal list: what was pasted on the left, what will be timed on the right (editable). ``self.result`` is the
-    list of lines after OK, or None after Cancel."""
+    list of lines after OK, or None after Cancel; ``self.readings`` how the accepted English words are sung."""
 
     def __init__(self, parent: tk.Misc, prepared: LY.PreparedLyrics, px=lambda n: n):
         super().__init__(parent)
         self.title("Check the lyrics")
         self.transient(parent)
         self.result: list[str] | None = None
+        self.readings: dict[str, str] = {}
         self._entries: list[tk.StringVar] = []
+        self._offers: list[Offer] = []
+        self._traces: list[tuple[tk.StringVar, str]] = []
+        self._batch = False  # several fields are being changed at once
+        ttk.Style(self).configure("Used.Small.TButton", foreground=GOOD)
         self.minsize(px(640), px(420))
         self.geometry(f"{px(900)}x{px(620)}")
         c = prepared.counts()
@@ -140,6 +240,16 @@ class LyricsPreview(tk.Toplevel):
             ("The computer guesses how kanji are read, and songs often read them differently. " if c["converted"] else "")
             + "Please read the right-hand column and fix any line that is wrong (type it in romaji, the way it is sung). "
             "Words in CAPITAL LETTERS are treated as English. A line you empty is skipped.")).pack(anchor="w")
+        self.bar = self.bar_btn = None
+        words = len({(s.old, s.new) for ln in prepared.lines for s in ln.suggestions})
+        if words:
+            self.bar = ttk.Frame(self, padding=(px(14), px(4), px(14), 0))
+            self.bar.pack(fill="x")
+            self.bar_btn = ttk.Button(self.bar, text="Use all", command=self.toggle_all)
+            self.bar_btn.pack(side="right", padx=(px(8), 0))
+            ttk.Label(self.bar, wraplength=px(720), font=F(10, True), text=(
+                f"{words} spelling suggestion{'s' if words != 1 else ''}. Karaoke Mugen writes English words in English and in "
+                "CAPITALS. Click the ones that are right for this song.")).pack(side="left")
         body = ttk.Frame(self)
         body.pack(fill="both", expand=True, padx=px(14), pady=px(6))
         canvas = tk.Canvas(body, highlightthickness=0, background=self._bg())
@@ -156,6 +266,7 @@ class LyricsPreview(tk.Toplevel):
         self._canvas = canvas
         for i, ln in enumerate(prepared.lines):
             self._add_row(inner, i, ln, px)
+        self._update_bar()
         for w in (canvas, inner, self):
             w.bind("<MouseWheel>", self._wheel, add="+")
         foot = ttk.Frame(self, padding=(px(14), px(4), px(14), px(12)))
@@ -195,12 +306,65 @@ class LyricsPreview(tk.Toplevel):
         if ln.warn:
             ttk.Label(right, text=ln.warn, wraplength=px(450), foreground=BAD, font=F(8)).grid(
                 row=1, column=0, sticky="w")
+        if ln.suggestions:
+            self._add_offers(right, i, var, ln.suggestions, px)
+
+    def _add_offers(self, right: tk.Misc, i: int, var: tk.StringVar, suggestions: list[LY.Suggestion], px) -> None:
+        flow = FlowFrame(right, gap=px(4))
+        flow.grid(row=2, column=0, sticky="ew", pady=(px(2), px(2)))
+        for s in {(s.old, s.new): s for s in suggestions}.values():  # a word twice in a line: one button
+            offer = Offer(i, var, s)
+            offer.button = ttk.Button(flow, command=lambda o=offer: self.toggle(o))
+            if s.why:
+                Tooltip(offer.button, s.why)
+            offer.refresh()
+            flow.add(offer.button)
+            self._offers.append(offer)
+        self._traces.append((var, var.trace_add("write", lambda *_a, row=i: self._edited(row))))
+
+    def _edited(self, row: int) -> None:
+        for o in self._offers:
+            if o.row == row:
+                o.refresh()
+        if not self._batch:
+            self._update_bar()
+
+    def _update_bar(self) -> None:
+        if self.bar_btn is None:
+            return
+        states = {o.state for o in self._offers}
+        self.bar_btn.configure(text="Undo all" if "used" in states and "open" not in states else "Use all")
+        self.bar_btn.state(["!disabled"] if states & {"open", "used"} else ["disabled"])
+
+    def _apply(self, offers: list[Offer], undo: bool) -> None:
+        self._batch = True
+        try:
+            if undo:
+                for o in reversed(offers):
+                    o.undo()
+            else:
+                for o in offers:
+                    o.use()
+        finally:
+            self._batch = False
+        self._update_bar()
+
+    def toggle(self, offer: Offer) -> None:
+        """One decision per word: use (or undo) it in every line that offers it."""
+        if offer.state != "gone":
+            self._apply([o for o in self._offers if o.key == offer.key], undo=offer.state == "used")
+
+    def toggle_all(self) -> None:
+        undo = not any(o.state == "open" for o in self._offers)
+        # longer words first, so that a phrase is taken before a word inside it
+        self._apply(sorted(self._offers, key=lambda o: -len(o.suggestion.old)), undo)
 
     def lines(self) -> list[str]:
         return [v.get().strip() for v in self._entries if v.get().strip()]
 
     def accept(self) -> None:
         self.result = self.lines()
+        self.readings = GL.readings([o.suggestion for o in self._offers if o.state == "used"])
         self._close()
 
     def cancel(self) -> None:
@@ -208,6 +372,10 @@ class LyricsPreview(tk.Toplevel):
         self._close()
 
     def _close(self) -> None:
+        for var, name in self._traces:
+            var.trace_remove("write", name)
+        self._traces.clear()
+        self._offers.clear()
         self._entries.clear()  # tkinter variables must be freed on this (the main) thread, not by a later garbage collection
         self.destroy()
 
@@ -319,10 +487,11 @@ class PropertiesDialog(tk.Toplevel):
 
 
 class SettingsDialog(tk.Toplevel):
-    """Where the work runs and which fine-timing model file to use. Edits the window's own variables."""
+    """Where the work runs, which fine-timing model file to use and whether to follow the Karaoke Mugen guidelines.
+    Edits the window's own variables."""
 
     def __init__(self, parent: tk.Misc, device_var: tk.StringVar, refiner_var: tk.StringVar, bg: str, px=lambda n: n,
-                 on_device=None, on_choose=None, on_auto=None):
+                 on_device=None, on_choose=None, on_auto=None, km_var: tk.BooleanVar | None = None, on_km=None):
         super().__init__(parent)
         self.title("Settings")
         self.transient(parent)
@@ -352,6 +521,13 @@ class SettingsDialog(tk.Toplevel):
             row=2, column=1, columnspan=2, sticky="w", padx=px(10))
         self.msg = ttk.Label(body, text="", wraplength=px(500), justify="left")
         self.msg.grid(row=3, column=1, columnspan=2, sticky="w", padx=px(10), pady=(px(6), 0))
+        self.km_check = None
+        if km_var is not None:
+            self.km_check = ttk.Checkbutton(body, text="Follow the Karaoke Mugen guidelines", variable=km_var, command=on_km)
+            self.km_check.grid(row=4, column=1, columnspan=2, sticky="w", padx=px(10))
+            ttk.Label(body, text="English in capitals, particles as wo / he, pauses timed, long lines split at pauses.",
+                      style="Muted.TLabel", wraplength=px(500), justify="left").grid(
+                row=5, column=1, columnspan=2, sticky="w", padx=px(10))
         foot = ttk.Frame(self, padding=(px(16), px(4), px(16), px(12)))
         foot.pack(fill="x")
         ttk.Button(foot, text="Close", command=self.destroy, default="active").pack(side="right")
@@ -656,6 +832,8 @@ class KugiriApp:
         # settings live in a dialog (device, model file); their variables belong to the window
         self.device_var = tk.StringVar(value=DEVICE_LABELS[self.settings.device])
         self.refiner_var = tk.StringVar(value=self.settings.refiner_path)
+        self._readings: dict[str, str] = {}  # of the lyrics being timed: {"BED": "beddo"}
+        self.km_var = tk.BooleanVar(value=self.settings.km_rules)
         self._drop_boxes = {"song": song_box, "lyrics": lyr_box, "output": out_box}
         # go
         go = ttk.Frame(f)
@@ -719,7 +897,7 @@ class KugiriApp:
         """The settings as the window shows them now (every field the window does not own stays as it was)."""
         props = {k: v.get().strip() for k, v in self.prop_vars.items() if k != "title"}  # the title is not remembered
         return replace(self.settings, device=self._device_key(), refiner_path=self.refiner_var.get().strip(),
-                       **props).normalised()
+                       km_rules=self.km_var.get(), **props).normalised()
 
     def _save_settings(self, _e=None) -> None:
         self.settings = self._collect_settings()
@@ -758,7 +936,7 @@ class KugiriApp:
 
     def edit_settings(self) -> None:
         dlg = SettingsDialog(self.root, self.device_var, self.refiner_var, self._page_bg(), self.px, self._save_settings,
-                             self.choose_refiner, self.reset_refiner)
+                             self.choose_refiner, self.reset_refiner, self.km_var, self._save_settings)
         dlg.model_entry.bind("<FocusOut>", self._save_settings)
         self._top, self._dialog_msg, self._drop_boxes["model"] = dlg, dlg.msg, dlg.model_box
         if self.dnd:
@@ -989,6 +1167,7 @@ class KugiriApp:
         dlg = LyricsPreview(self.root, prepared, self.px)
         self.root.wait_window(dlg)
         gc.collect()
+        self._readings = dlg.readings
         return dlg.result
 
     def start(self, device_override: str | None = None) -> None:
@@ -1033,8 +1212,13 @@ class KugiriApp:
             return
         self._set(self.step_label, "Reading the lyrics…")
         self.root.configure(cursor="watch")
-        rom = self.romanizer
-        self.bg.start(lambda post, cancel: LY.prepare_lyrics(text, rom), name="kugiri-lyrics")
+        rom, km = self.romanizer, self.settings.km_rules
+
+        def read(post, cancel):
+            prepared = LY.prepare_lyrics(text, rom)
+            return GL.apply_guidelines(prepared) if km else prepared
+
+        self.bg.start(read, name="kugiri-lyrics")
 
     def _on_prepared(self, prepared: LY.PreparedLyrics) -> None:
         self.root.configure(cursor="")
@@ -1042,6 +1226,7 @@ class KugiriApp:
         c = prepared.counts()
         self._log(f"Lyrics: {len(lines)} lines to time; {c['converted']} converted from Japanese, {c['removed']} left out, "
                   f"{c['cleaned']} tidied, {prepared.blank} blank")
+        self._readings = {}
         if prepared.needs_review:
             lines = self.review_lyrics(prepared)
             if lines is None:
@@ -1062,7 +1247,8 @@ class KugiriApp:
             return
         device = self._retry_device or self.settings.device
         job = Job(song, lines, out, ff, al, device, st.refiner.path, st.refiner.note,
-                  self.settings.script_props(self.title_var.get().strip()))
+                  self.settings.script_props(self.title_var.get().strip()), km_rules=self.settings.km_rules,
+                  readings=self._readings)
         self.mode = "running"
         self.t_start = time.monotonic()
         self.bar.configure(value=0)

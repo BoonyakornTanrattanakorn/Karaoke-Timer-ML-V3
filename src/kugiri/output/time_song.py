@@ -16,6 +16,10 @@ below X instead (``CHECK c=0.xx``). A song that looks like a total failure has e
 
 Never crashes on a model problem: if Stage A fails the whole song gets even spacing and every line is marked;
 if Stage B cannot run (see ``adapter.RefineUnavailable``) the Stage A times are written and a warning printed.
+
+The file is laid out by the Karaoke Mugen timing guide (see :mod:`kugiri.output.ass_writer`; ``--no-km-rules``
+switches it off). Pauses inside a line come from the model's own syllable ends, which are only good after Stage B:
+with Stage A alone a syllable runs to the next one's start.
 """
 
 from __future__ import annotations
@@ -25,7 +29,7 @@ import sys
 import tempfile
 import time
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -33,8 +37,8 @@ import numpy as np
 
 from kugiri.config import DATA_DIR
 from kugiri.output import syllabify as SY
-from kugiri.output.ass_writer import (DEFAULT_LINE_STYLE, LINE_KINDS, OutLine, OutSyl, WriteOptions, add_prop_arguments,
-                                      props_from_args, write_ass)
+from kugiri.output.ass_writer import (DEFAULT_LINE_STYLE, KM_OFF, LINE_KINDS, OutLine, OutSyl, WriteOptions,
+                                      add_prop_arguments, km_lines, props_from_args, write_ass)
 from kugiri.types import Line, Syllable
 
 DEFAULT_REFINE_MODEL = DATA_DIR / "refine" / "joint_v3" / "model.pt"
@@ -51,6 +55,7 @@ class TimedSong:
     refined: bool = False
     notes: list[str] = field(default_factory=list)
     seconds: dict[str, float] = field(default_factory=dict)
+    splits: int = 0  # lines added by splitting at long pauses
 
 
 def read_lyrics(path: str | Path) -> list[str]:
@@ -67,8 +72,29 @@ def read_lyrics(path: str | Path) -> list[str]:
 
 
 def make_lines(units: list[list[SY.Unit]]) -> list[Line]:
-    """Syllable units -> text-only :class:`Line` objects (all times 0; the aligners ignore them)."""
-    return [Line(i, 0, 0, DEFAULT_LINE_STYLE, "", [Syllable(u.text, 0, 0) for u in us]) for i, us in enumerate(units)]
+    """Syllable units -> text-only :class:`Line` objects (all times 0; the aligners ignore them). They hold what is
+    sung (``Unit.say``), which is not always what is shown."""
+    def sung(u: SY.Unit) -> str:
+        return u.say + u.text[len(u.text.rstrip()):] if u.say else u.text
+
+    return [Line(i, 0, 0, DEFAULT_LINE_STYLE, "", [Syllable(sung(u), 0, 0) for u in us]) for i, us in enumerate(units)]
+
+
+def show_text(out_lines: list[OutLine], units: list[list[SY.Unit]]) -> list[OutLine]:
+    """Timed sung syllables (one per unit) -> what is shown: a unit without text of its own lengthens the one before."""
+    out = []
+    for ln, us in zip(out_lines, units):
+        if not any(u.say for u in us) or len(us) != len(ln.syllables):
+            out.append(ln)
+            continue
+        syl: list[OutSyl] = []
+        for s, u in zip(ln.syllables, us):
+            if syl and not u.text.strip():
+                syl[-1] = replace(syl[-1], text=syl[-1].text + u.text, end_ms=max(syl[-1].end_ms, s.end_ms))
+            else:
+                syl.append(replace(s, text=u.text))
+        out.append(replace(ln, syllables=syl))
+    return out
 
 
 def line_confidences(lines: list[Line], res: Any) -> dict[int, tuple[float, bool]]:
@@ -93,12 +119,20 @@ def line_check(line_id: int, res: Any, conf: dict[int, tuple[float, bool]], info
 
 
 def to_out_lines(lines: list[Line], res: Any, check_conf: float | None = None,
-                 all_check: str = "") -> list[OutLine]:
+                 all_check: str = "", model_ends: bool = False) -> list[OutLine]:
     """Hypotheses -> writer lines. Ends follow the karaoke convention (a syllable ends where the next one in
-    its line starts; the last one keeps the model's end); pauses inside a line are not modelled here."""
+    its line starts; the last one keeps the model's end). ``model_ends=True`` keeps every syllable's own end,
+    so the writer can put the pauses in; only for refined times (the ends of Stage A are far too early). Not
+    inside a word next to a syllable the model is unsure of: there a long "pause" is mostly a misplaced syllable
+    (right 2 times in 8 on validation songs, against 9 in 10 elsewhere)."""
     from kugiri.align.common import snap_ends
 
     ends = snap_ends(lines, res.hyps)
+    if model_ends:
+        for i, (h, n) in enumerate(zip(res.hyps, [*res.hyps[1:], None])):
+            inside = n is not None and n.line_id == h.line_id and h.text == h.text.rstrip()
+            if not (inside and (h.flagged or n.flagged)):
+                ends[i] = h.end_ms
     conf = line_confidences(lines, res)
     infos = {li.line_id: li for li in res.line_info}
     by: dict[int, list[OutSyl]] = {}
@@ -127,16 +161,25 @@ def time_song(
     refine_loaded: Any = None,
     log=print,
     progress: Callable[[str, float], None] | None = None,
+    km_rules: bool = True,
+    write_options: WriteOptions | None = None,
+    readings: dict[str, str] | None = None,
 ) -> TimedSong:
     """Lyrics lines + audio file -> :class:`TimedSong`. ``refine_model=None`` skips Stage B.
 
     ``log(text)`` gets one line per step. ``progress(stage, fraction)`` (``stage`` is ``"stage_a"`` or ``"stage_b"``,
     ``fraction`` 0..1) reports how much of the model's work is done, where that is known (Stage A: the share of the
-    audio the speech model has covered; Stage B: the share of its batches). It changes no result."""
+    audio the speech model has covered; Stage B: the share of its batches). It changes no result.
+
+    ``km_rules``: ``out_lines`` follow the Karaoke Mugen guide (pauses inside lines, lines split at long pauses,
+    CHECK on syllables without length) and English words are cut into syllables; write them with the writer's defaults, or with ``KM_OFF`` if False.
+    ``write_options`` are the options the file will be written with, if not the defaults.
+    ``readings``: words that are shown in English but sung the Japanese way, ``{"BED": "beddo"}``: they are timed by
+    what is sung."""
     from kugiri.output import adapter
 
     t0 = time.perf_counter()
-    units = SY.split_lyrics(lyrics, **(syllabify or {}))
+    units = SY.split_lyrics(lyrics, **({} if km_rules else {"english": "whole"}) | {"readings": readings} | (syllabify or {}))
     if not units:
         raise ValueError("the lyrics contain no sung text")
     lines = make_lines(units)
@@ -172,11 +215,18 @@ def time_song(
                 notes.append(f"Stage B failed ({type(e).__name__}: {e}); Stage A times kept")
             tm["stage_b_s"] = time.perf_counter() - t
     all_check = "CHECK stage A failed" if res_a.failed else "CHECK song mismatch" if res_a.song_failed else ""
-    out_lines = to_out_lines(lines, final, check_conf, all_check)
+    out_lines = to_out_lines(lines, final, check_conf, all_check, model_ends=km_rules and refined)
+    if len(out_lines) == len(units):
+        out_lines = show_text(out_lines, units)
+    splits = 0
+    if km_rules:
+        n_before = len(out_lines)
+        out_lines = km_lines(out_lines, write_options)
+        splits = len(out_lines) - n_before
     tm["total_s"] = time.perf_counter() - t0
     for n in notes:
         log(f"WARNING: {n}")
-    return TimedSong(units, lines, res_a, final, out_lines, refined, notes, tm)
+    return TimedSong(units, lines, res_a, final, out_lines, refined, notes, tm, splits)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -202,17 +252,21 @@ def main(argv: list[str] | None = None) -> int:
                          "Aegisub would have it, so a player shows the lines; comment: karaoke Comments only; "
                          "dialogue: Dialogue events only")
     ap.add_argument("--dialogue", action="store_true", help="same as --line-kind dialogue")
+    ap.add_argument("--no-km-rules", action="store_true",
+                    help="do not lay the file out by the Karaoke Mugen guide (timed pauses, \\kf, split lines)")
     add_prop_arguments(ap)
     a = ap.parse_args(argv)
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8")
     syl_kw = {} if a.syllables == "km" else {"n_mode": "separate", "q_mode": "separate", "merge": frozenset()}
-    song = time_song(a.audio, read_lyrics(a.lyrics), refine_model=None if a.no_refine else a.refine_model,
-                     device=a.device, ffmpeg=a.ffmpeg, syllabify=syl_kw, check_conf=a.check_conf)
     opt = WriteOptions(gap_min_ms=a.gap_min_ms, min_syl_cs=a.min_syl_cs, lead_in_ms=a.lead_in_ms, lead_out_ms=a.lead_out_ms,
-                       line_kind="dialogue" if a.dialogue else a.line_kind,
-                       props=props_from_args(a, a.audio.stem), notes=[f"stage B: {'refined' if song.refined else 'not applied'}"] + song.notes)
+                       line_kind="dialogue" if a.dialogue else a.line_kind, props=props_from_args(a, a.audio.stem),
+                       **(KM_OFF if a.no_km_rules else {}))
+    song = time_song(a.audio, read_lyrics(a.lyrics), refine_model=None if a.no_refine else a.refine_model,
+                     device=a.device, ffmpeg=a.ffmpeg, syllabify=syl_kw, check_conf=a.check_conf,
+                     km_rules=not a.no_km_rules, write_options=opt)
+    opt.notes = [f"stage B: {'refined' if song.refined else 'not applied'}"] + song.notes
     write_ass(a.out, song.out_lines, opt)
     n_check = sum(1 for ln in song.out_lines if ln.check)
     print(f"wrote {a.out}: {len(song.out_lines)} lines, {n_check} marked CHECK, "

@@ -368,3 +368,30 @@ def test_records_from_other_threads_arrive_on_the_queue(env):
 def test_log_line_format():
     assert W.log_line(0, "info", "x").endswith("  x") and "WARNING: y" in W.log_line(0, "warning", "y")
     assert "ERROR: z" in W.log_line(0, "error", "z") and W.log_line(0, "info", "x")[2] == ":"
+
+
+def test_km_rules_are_passed_on_and_what_they_did_is_logged(env):
+    calls = []
+
+    def fake(*a, **kw):
+        calls.append(kw["km_rules"])
+        song = fake_time_song()(*a, **kw)
+        song.out_lines = [OutLine([OutSyl("a ", 1000, 2300), OutSyl("b", 2600, 2900)])]
+        song.splits = 2
+        return song
+
+    env.use(fake)
+    _, msgs = run_all(W.Engine(), env.job)
+    texts = [m["text"] for m in msgs if m.kind == "log"]
+    assert "guide: 1 pause written, 2 lines split at a long pause, 1 long syllable fills gradually" in texts
+    assert "{\\kf130}a " in env.job.out.read_bytes().decode("utf-8-sig")
+    env.job.km_rules = False
+    _, msgs = run_all(W.Engine(), env.job)
+    assert not any(m["text"].startswith("guide:") for m in msgs if m.kind == "log")
+    assert "\\kf" not in env.job.out.read_bytes().decode("utf-8-sig") and calls == [True, False]
+
+
+def test_nothing_to_report_is_not_logged():
+    from kugiri.output.ass_writer import WriteOptions
+
+    assert W.guide_summary([OutLine([OutSyl("a", 0, 500)])], 0, WriteOptions()) == ""

@@ -174,6 +174,8 @@ class Job:
     refiner: Path | None = None
     refiner_note: str = ""
     props: ScriptProps = field(default_factory=ScriptProps)  # script properties of the file (title "" = song name)
+    km_rules: bool = True  # lay the file out by the Karaoke Mugen guide: timed pauses, kf, split lines
+    readings: dict[str, str] = field(default_factory=dict)  # shown word -> as it is sung: {"BED": "beddo"}
 
 
 @dataclass
@@ -203,6 +205,22 @@ CHECK_MEANING = ("CHECK means the program is not sure about that line's timing. 
 
 CHECK_SHORT = ("CHECK = Kugiri is not sure about the line. Look at these first in Aegisub (Actor column, e.g. "
                "\"CHECK p=0.80\": the higher, the likelier the line is off by more than 0.2 s).")
+
+
+def guide_summary(out_lines: list, splits: int, opt: Any) -> str:
+    """What the Karaoke Mugen layout rules did to the file, for the details; "" if nothing."""
+    from kugiri.output.ass_writer import layout_lines
+
+    pauses = long = 0
+    for ln in layout_lines(out_lines, opt):
+        sung = [i for i, (_, t) in enumerate(ln.parts) if t.strip()]
+        pauses += sum(1 for _, t in ln.parts[sung[0]:] if not t.strip())  # the lead-in is not a pause
+        long += sum(1 for i in sung if opt.kf_min_cs and ln.parts[i][0] >= opt.kf_min_cs)
+    parts = [f"{n} {one if n == 1 else many}" for n, one, many in (
+        (pauses, "pause written", "pauses written"),
+        (splits, "line split at a long pause", "lines split at a long pause"),
+        (long, "long syllable fills gradually", "long syllables fill gradually")) if n]
+    return "guide: " + ", ".join(parts) if parts else ""
 
 
 def is_gpu_problem(text: str) -> bool:
@@ -385,7 +403,8 @@ class Engine:
 
         try:
             song = time_song(job.song, list(job.lyrics), refine_model=refine_path, device=device,
-                             ffmpeg=job.ffmpeg, emitter=tap, refine_loaded=loaded, log=song_log, progress=progress)
+                             ffmpeg=job.ffmpeg, emitter=tap, refine_loaded=loaded, log=song_log, progress=progress,
+                             km_rules=job.km_rules, readings=job.readings)
         except Cancelled:
             raise
         except FileNotFoundError as e:
@@ -414,15 +433,20 @@ class Engine:
         if cancel.is_set():
             raise Cancelled()
         stage(4)
-        from kugiri.output.ass_writer import WriteOptions, write_ass
+        from kugiri.output.ass_writer import KM_OFF, WriteOptions, write_ass
 
         opt = WriteOptions(props=replace(job.props, title=job.props.title.strip() or job.song.stem),
-                           notes=[f"stage B: {'refined' if song.refined else 'not applied'}"] + list(song.notes))
+                           notes=[f"stage B: {'refined' if song.refined else 'not applied'}"] + list(song.notes),
+                           **({} if job.km_rules else KM_OFF))
         try:
             write_ass(job.out, song.out_lines, opt)
         except OSError as e:
             raise UserError(f"Could not save {job.out}: {e}", "output") from e
         n_check = sum(1 for ln in song.out_lines if ln.check)
+        if job.km_rules:
+            done = guide_summary(song.out_lines, getattr(song, "splits", 0), opt)
+            if done:
+                log(done)
         log(f"{len(song.out_lines)} lines, {n_check} marked CHECK; saved {job.out}", verbose=True)
         post(Msg("bar", {"value": 1.0, "stage": 5, "fraction": 1.0}))
         log(f"{STAGES[4]}: {time.perf_counter() - began[0]:.1f} s; everything took {time.perf_counter() - t0:.1f} s",

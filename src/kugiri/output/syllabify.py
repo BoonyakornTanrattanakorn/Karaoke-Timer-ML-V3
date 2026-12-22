@@ -1,8 +1,8 @@
 """Plain lyrics -> Karaoke-Mugen-style syllable units (one unit ~ one ``\\k`` block).
 
 Input is one string per lyric line. Romaji (Hepburn / Kunrei, macrons, ``n'``) and kana are split to
-mora; English words (UPPER CASE, or anything that is not romaji) stay one unit and are flagged. The
-concatenation of the unit texts is always exactly the input line, so nothing is lost or invented;
+mora; English words (UPPER CASE, or anything that is not romaji) are cut as Karaoke Mugen's timers cut them
+(:mod:`kugiri.output.english`; ``english="whole"`` keeps each in one unit). The concatenation of the unit texts is always exactly the input line, so nothing is lost or invented;
 the whitespace that ends a word stays at the end of its last unit (KM convention: ``ki|mi |no``).
 
 Romaji uses the mora table of :mod:`kugiri.data.mora` (``_TABLE``: CV, CyV, Kunrei spellings); the
@@ -21,9 +21,10 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from kugiri.data import mora as M
+from kugiri.output.english import fit_to_sounds, split_english
 
 DEFAULT_MERGE: frozenset[str] = frozenset({"ou", "aa", "ee", "uu"})
 _VOWELS = "aiueo"
@@ -40,6 +41,7 @@ class Unit:
     kind: str  # romaji | kana | english | other
     mora: list[str] = field(default_factory=list)  # phonetic mora of the unit (romaji / kana); [] otherwise
     ok: bool = True  # False: could not be parsed (kept as one unit)
+    say: str = ""  # what is sung if it is not what is shown (``text``): BED sung be|d|do; see ``readings``
 
 
 # --------------------------------------------------------------------------------------
@@ -258,8 +260,10 @@ def _is_english(word: str) -> bool:
     return len(letters) >= 2 and letters.isupper() and not M._INTERJ.match(letters)
 
 
-def split_line(text: str, **kw) -> list[Unit]:
-    """One lyric line -> units. Whitespace stays at the end of the word's last unit (a leading run of
+def split_line(text: str, *, english: str = "syllables", readings: dict[str, str] | None = None, **kw) -> list[Unit]:
+    """One lyric line -> units. ``english``: ``"syllables"`` or ``"whole"``.
+    ``readings``: shown word -> how it is sung in romaji (``{"BED": "beddo"}``): such a word gets one unit per sung
+    syllable; a unit with empty ``text`` belongs to what is shown before it. Whitespace stays at the end of the word's last unit (a leading run of
     whitespace is kept on the first unit). Lines without any sung content give ``[]``."""
     parts = _WS_SPLIT.split(text.strip("\r\n"))
     units: list[Unit] = []
@@ -273,6 +277,11 @@ def split_line(text: str, **kw) -> list[Unit]:
             else:
                 lead += p
             continue
+        core = re.sub(r"^\W+|\W+$", "", p)
+        sung = split_romaji_word(readings[core], **kw) if readings and core in readings else None
+        if sung:
+            units.extend(replace(u, text=t, say=u.text) for u, t in zip(sung, fit_to_sounds(p, [u.text for u in sung])))
+            continue
         if re.search(r"[\u3041-\u30ff]", p):
             us = split_kana_word(p)
         elif _is_english(p):
@@ -281,7 +290,8 @@ def split_line(text: str, **kw) -> list[Unit]:
             us = split_romaji_word(p, **kw)
         if us is None:
             kind = "english" if _is_english(p) else ("other" if not re.search(r"[A-Za-z]", p) else "english")
-            us = [Unit(p, kind, ok=kind == "english")]
+            pieces = split_english(p) if kind == "english" and english == "syllables" else [p]
+            us = [Unit(q, kind, ok=kind == "english") for q in pieces]
         units.extend(us)
     if units and lead:
         units[0].text = lead + units[0].text

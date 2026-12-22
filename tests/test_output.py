@@ -6,9 +6,9 @@ import pytest
 from kugiri.align.common import AlignResult, LineInfo, SylHyp
 from kugiri.data.ass import parse_ass, parse_ass_text
 from kugiri.output import adapter, syllabify as SY, time_song as TS
-from kugiri.output.ass_writer import (BOM, DEFAULT_LINE_STYLE, SAMPLE_STYLES, TEMPLATE_LINE, OutLine, OutSyl, ScriptProps,
-                                      WriteOptions, ass_time, build_ass, layout_lines, style_names, template_timing, to_cs,
-                                      write_ass)
+from kugiri.output.ass_writer import (BOM, DEFAULT_LINE_STYLE, KM_OFF, SAMPLE_STYLES, TEMPLATE_LINE, OutLine, OutSyl,
+                                      ScriptProps, WriteOptions, ass_time, build_ass, is_geminate, km_lines, layout_lines,
+                                      split_lines, style_names, template_timing, to_cs, write_ass)
 
 
 def line(*pairs, check=""):
@@ -451,3 +451,150 @@ def test_cli_writes_km_and_properties(monkeypatch, tmp_path):
     out2 = tmp_path / "c.ass"
     assert TS.main(["--audio", "x.mp3", "--lyrics", str(lyr), "--out", str(out2), "--line-kind", "comment"]) == 0
     assert ",fx," not in out2.read_bytes().decode("utf-8-sig")
+
+
+# ---------------------------------------------------------------------------- Karaoke Mugen guide
+
+
+def body(lines, **opt):
+    """The text field of each karaoke Comment."""
+    text = build_ass(lines, WriteOptions(**opt))
+    return [e.split(",", 9)[9] for e in events_of(text) if e.startswith("Comment") and ",karaoke," in e]
+
+
+def checks(lines, **opt):
+    return [ln.actor for ln in parse_ass_text(build_ass(lines, WriteOptions(**opt))).lines]
+
+
+def test_long_syllables_are_kf_and_pauses_stay_k():
+    ln = line(("a ", 1000, 2200), ("b ", 2200, 3390), ("c", 3800, 6000))  # 120 cs, 119 cs + pause, 220 cs
+    assert body([ln]) == ["{\\kf120}a {\\k119}b {\\k41}{\\kf220}c"]
+    assert body([ln], kf_min_cs=0) == ["{\\k120}a {\\k119}b {\\k41}{\\k220}c"]
+    text = build_ass([ln])
+    fx = next(e for e in events_of(text) if e.startswith("Dialogue"))
+    assert fx.endswith("{\\kf120}a {\\k119}b {\\k41}{\\kf220}c")
+    syl = parse_ass_text(text).lines[0].syllables
+    assert [(s.start_ms, s.end_ms, s.tag) for s in syl] == [
+        (1000, 2200, "kf"), (2200, 3390, "k"), (3390, 3800, "k"), (3800, 6000, "kf")]
+
+
+def test_pause_threshold_is_lower_before_a_kf_syllable():
+    short = line(("a ", 1000, 1500), ("b", 1750, 2000))  # 250 ms pause, 75 cs without it: absorbed
+    assert body([short]) == ["{\\k75}a {\\k25}b"]
+    long = line(("a ", 1000, 2300), ("b", 2550, 2800))  # the same pause after a syllable of 155 cs: written
+    assert body([long]) == ["{\\kf130}a {\\k25}{\\k25}b"]
+    # the pause is taken off first, then the rest is judged
+    assert body([line(("a ", 1000, 2000), ("b", 2250, 2500))]) == ["{\\k100}a {\\k25}{\\k25}b"]
+    assert body([line(("a ", 1000, 2300), ("b", 2490, 2800))]) == ["{\\kf149}a {\\k31}b"]  # 190 ms: absorbed
+
+
+@pytest.mark.parametrize("first, second, geminate", [
+    ("zut", "to ", True), ("Mat", "ta", True), ("mat", "cha", True), ("t", "to", True), ("s", "se", True),
+    ("zut ", "to", False), ("kan", "na", False), ("ka", "a", False), ("zut", "ko", False),
+])
+def test_geminate_silence_belongs_to_the_first_syllable(first, second, geminate):
+    assert is_geminate(first, second) is geminate
+    ln = line((first, 1000, 1300), (second, 1700, 2000))  # 400 ms pause, 1.33 x the first syllable
+    absorbed = "{\\k70}" + first in body([ln])[0]  # one syllable up to the next start
+    assert absorbed is geminate
+    assert "{\\k30}" + first + "{\\k40}{" in body([ln], geminate_ratio=0)[0]
+
+
+def test_a_very_long_silence_in_a_geminate_is_a_pause():
+    assert body([line(("zut", 1000, 1200), ("to", 1550, 2000))]) == ["{\\k20}zut{\\k35}{\\k45}to"]  # > 1.5 x 200 ms
+
+
+def test_split_at_a_long_pause_between_words():
+    ln = OutLine([OutSyl("ki", 1000, 1200), OutSyl("mi ", 1200, 1500), OutSyl("no", 2100, 2300), OutSyl("ko", 2300, 2600)],
+                 "CHECK p=0.9", "Sample KM [Down]")
+    a, b = split_lines([ln])
+    assert [s.text for s in a.syllables] == ["ki", "mi"] and [s.text for s in b.syllables] == ["no", "ko"]
+    assert a.check == b.check == "CHECK p=0.9" and a.style == b.style == "Sample KM [Down]"
+    assert body([ln]) == ["{\\k20}ki{\\k30}mi", "{\\k20}no{\\k30}ko"]
+    pa = parse_ass_text(build_ass([ln]))
+    assert [x.start_ms for x in pa.lines] == [1000, 2100]
+    assert "2 of 2 lines marked CHECK" in build_ass([ln])
+    assert split_lines(split_lines([ln])) == [a, b] and km_lines([ln]) == [a, b]
+    assert body([ln], split_pause_ms=0) == ["{\\k20}ki{\\k30}mi {\\k60}{\\k20}no{\\k30}ko"]
+
+
+def test_no_split_within_a_word_at_500_ms_or_leaving_one_syllable():
+    within = line(("ki", 1000, 1200), ("mi", 1200, 1500), ("no", 2100, 2300), ("ko", 2300, 2600))
+    at_limit = line(("ki", 1000, 1200), ("mi ", 1200, 1500), ("no", 2000, 2300), ("ko", 2300, 2600))
+    lonely = line(("ki ", 1000, 1200), ("mi ", 1800, 2000), ("no", 2600, 2900))
+    for ln in (within, at_limit, lonely):
+        assert split_lines([ln]) == [ln]
+        assert len(body([ln])) == 1 and "{\\k" in body([ln])[0]
+    assert "mi {\\k" in body([at_limit])[0]  # the pause is still written
+
+
+def test_a_syllable_without_length_marks_the_line():
+    ls = [line(("a", 1000, 1000), ("b", 1000, 1500)), line(("c", 3000, 3000), ("d", 3000, 3500), check="CHECK p=0.7"),
+          line(("e", 5000, 5500))]
+    assert checks(ls) == ["CHECK no length", "CHECK p=0.7", ""]
+    assert checks(ls, mark_no_length=False) == ["", "CHECK p=0.7", ""]
+    assert [ln.check for ln in km_lines(ls)] == ["CHECK no length", "CHECK p=0.7", ""]
+    assert body(ls)[0] == "{\\k0}a{\\k50}b"  # the times are not changed
+
+
+def test_km_rules_switch_and_model_ends(monkeypatch, tmp_path):
+    def run(refine_error=None, **kw):
+        _, lyr = fake_pipeline(monkeypatch, tmp_path, refine_error=refine_error)
+        return TS.time_song("x.mp3", TS.read_lyrics(lyr), refine_model="m.pt", log=lambda s: None, **kw)
+
+    # the fake syllables end 40 ms after their start and are 300 ms apart: a 260 ms pause, under the threshold
+    opts = WriteOptions(gap_min_ms=200, split_pause_ms=200)
+    on = run(write_options=opts)
+    assert "{\\k4}ki{\\k26}{\\k4}mi" in body(on.out_lines, gap_min_ms=200, split_pause_ms=200)[0]
+    assert on.splits == len(on.out_lines) - 3 > 0
+    off, stage_a = run(km_rules=False), run(refine_error=adapter.RefineUnavailable("no"), write_options=opts)
+    for song in (off, stage_a):  # ends snapped to the next start: no pause, no split
+        assert song.splits == 0 and len(song.out_lines) == 3
+        assert all(a.end_ms == b.start_ms for ln in song.out_lines for a, b in zip(ln.syllables, ln.syllables[1:]))
+
+
+def test_no_km_rules_writes_what_was_written_before(monkeypatch, tmp_path):
+    _, lyr = fake_pipeline(monkeypatch, tmp_path)
+    out = tmp_path / "s.ass"
+    assert TS.main(["--audio", "x.mp3", "--lyrics", str(lyr), "--out", str(out), "--no-km-rules"]) == 0
+    song = TS.time_song("x.mp3", TS.read_lyrics(lyr), log=lambda s: None, km_rules=False)
+    before = TS.to_out_lines(song.lines, song.final)  # the old path: snapped ends, no rules
+    assert song.out_lines == before
+    opt = WriteOptions(props=ScriptProps(title="x"), notes=["stage B: refined"], **KM_OFF)
+    assert out.read_bytes() == BOM + build_ass(before, opt).encode("utf-8")
+    assert "\\kf" not in out.read_text(encoding="utf-8-sig")
+    long = OutLine([OutSyl("a ", 0, 9000), OutSyl("b", 9000, 9000)])
+    assert body([long], **KM_OFF) == ["{\\k900}a {\\k0}b"] and checks([long], **KM_OFF) == [""]
+
+
+def test_no_pause_inside_a_word_next_to_an_unsure_syllable():
+    lines = TS.make_lines([[SY.Unit("wa", "romaji"), SY.Unit("ru ", "romaji"), SY.Unit("ko", "romaji")]])
+
+    def ends(flag):
+        res = AlignResult(hyps=[SylHyp(0, 0, "wa", 0, 200), SylHyp(0, 1, "ru ", 900, 1100, flagged=flag), SylHyp(0, 2, "ko", 1800, 2000)])
+        return [s.end_ms for s in TS.to_out_lines(lines, res, model_ends=True)[0].syllables]
+
+    assert ends(False) == [200, 1100, 2000]
+    assert ends(True) == [900, 1100, 2000]  # the pause after the word stays
+
+
+def test_km_rules_off_keeps_english_words_whole(monkeypatch, tmp_path):
+    fake_pipeline(monkeypatch, tmp_path)
+
+    def texts(**kw):
+        return [u.text for u in TS.time_song("x.mp3", ["BABY ki"], refine_model="m.pt", log=lambda s: None, **kw).units[0]]
+
+    assert texts() == ["BA", "BY ", "ki"] and texts(km_rules=False) == ["BABY ", "ki"]
+
+
+def test_a_loanword_is_timed_as_sung_and_shown_in_english(monkeypatch, tmp_path):
+    calls, _ = fake_pipeline(monkeypatch, tmp_path)
+    run = lambda text, **kw: TS.time_song("x.mp3", [text, "ki mi"], refine_model="m.pt", log=lambda s: None, **kw)
+    a = run("haatobureiku da")
+    sung = [s.text for s in calls["stage_a_lines"][0].syllables]
+    b = run("HEARTBREAK da", readings={"HEARTBREAK": "haatobureiku"})
+    assert [s.text for s in calls["stage_a_lines"][0].syllables] == sung == ["haa", "to", "bu", "re", "i", "ku ", "da"]
+    old, new = a.out_lines[0].syllables, b.out_lines[0].syllables
+    assert [s.text for s in new] == ["HEART", "BREAK ", "da"]
+    assert [s.start_ms for s in new] == [old[0].start_ms, old[2].start_ms, old[6].start_ms]
+    assert [s.end_ms for s in new] == [old[1].end_ms, old[5].end_ms, old[6].end_ms]

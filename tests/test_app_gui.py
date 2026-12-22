@@ -12,6 +12,8 @@ from apphelp import make_manifest
 tk = pytest.importorskip("tkinter")
 from kugiri.app import dropping as DR  # noqa: E402
 from kugiri.app import gui, store  # noqa: E402
+from kugiri.app import guidelines as GL  # noqa: E402
+from kugiri.app import lyrics as LY  # noqa: E402
 from kugiri.app import worker as W  # noqa: E402
 from kugiri.app.errors import UserError  # noqa: E402
 
@@ -333,3 +335,133 @@ def test_everything_is_reachable_at_the_minimum_size(app):
             assert w.winfo_rootx() + w.winfo_width() <= R + 1 and w.winfo_rooty() + w.winfo_height() <= B + 1, w
     finally:
         app.root.withdraw()
+
+
+BED = LY.Suggestion("beddo", "BED", "an English word")
+LOVE = LY.Suggestion("rabu", "LOVE")
+
+
+def lyrics_of(*rows):
+    """``rows``: (text, suggestions) pairs, built by hand."""
+    return LY.PreparedLyrics([LY.LyricLine(t, t, "plain", suggestions=list(s)) for t, s in rows])
+
+
+@pytest.fixture
+def preview(root):
+    made = []
+
+    def open_(prepared):
+        root.deiconify()  # a dialog of a hidden window never becomes visible
+        made.append(gui.LyricsPreview(root, prepared))
+        root.update()
+        return made[-1]
+
+    yield open_
+    for d in made:
+        if d.winfo_exists():
+            d.cancel()
+    root.withdraw()
+
+
+def fields_of(dlg):
+    return [v.get() for v in dlg._entries]
+
+
+def test_a_suggestion_is_used_in_every_line_that_has_it_and_can_be_undone(preview):
+    d = preview(lyrics_of(("beddo de rabu", [BED, LOVE]), ("kimi no koe", []), ("shiroi beddo", [BED])))
+    first, love, second = d._offers
+    assert first.button.cget("text") == "beddo \u2192 BED" and d.bar_btn.cget("text") == "Use all"
+    first.button.invoke()
+    assert fields_of(d) == ["BED de rabu", "kimi no koe", "shiroi BED"]
+    assert first.state == second.state == "used" and second.button.cget("text").startswith("\u2713")
+    assert love.state == "open"
+    second.button.invoke()  # the same decision, taken back from the other line
+    assert fields_of(d) == ["beddo de rabu", "kimi no koe", "shiroi beddo"]
+    assert first.state == second.state == "open"
+
+
+def test_use_all_and_undo_all(preview):
+    d = preview(lyrics_of(("beddo de rabu", [BED, LOVE]), ("BED to beddo", [BED])))
+    d.bar_btn.invoke()
+    assert fields_of(d) == ["BED de LOVE", "BED to BED"] and d.bar_btn.cget("text") == "Undo all"
+    d.bar_btn.invoke()
+    assert fields_of(d) == ["beddo de rabu", "BED to beddo"]  # the word that already was English stays
+    assert d.bar_btn.cget("text") == "Use all"
+
+
+def test_suggestions_work_on_the_field_as_edited_and_go_off_when_the_word_is_gone(preview):
+    d = preview(lyrics_of(("beddo", [BED]), ("beddo", [BED])))
+    a, b = d._offers
+    d._entries[0].set("my beddo ni")
+    d._entries[1].set("futon")
+    assert b.state == "gone" and b.button.instate(["disabled"]) and a.state == "open"
+    a.button.invoke()
+    assert fields_of(d) == ["my BED ni", "futon"]
+    d._entries[0].set("my BED ni nemuru")  # edited after using: undo keeps the edit
+    a.button.invoke()
+    assert fields_of(d) == ["my beddo ni nemuru", "futon"]
+    d._entries[0].set("")
+    assert a.state == "gone" and d.bar_btn.instate(["disabled"])
+    d._entries[1].set("beddo")
+    assert b.state == "open" and not b.button.instate(["disabled"]) and not d.bar_btn.instate(["disabled"])
+    d.accept()
+    assert d.result == ["beddo"] and not d._offers and not d._entries
+
+
+def test_without_suggestions_there_is_no_bar_and_no_buttons(preview):
+    d = preview(lyrics_of(("kimi no koe", [])))
+    assert d.bar is None and not d._offers
+
+
+def test_many_suggestions_wrap_and_the_wheel_scrolls_over_them(preview):
+    many = [LY.Suggestion(f"wordword{i}", f"WORD{i}") for i in range(12)]
+    text = " ".join(s.old for s in many)
+    d = preview(lyrics_of((text, many), *[("beddo", [BED])] * 120))
+    d.geometry("640x420")
+    d.update()
+    buttons = [o.button for o in d._offers[:12]]
+    flow = buttons[0].master
+    assert len({b.winfo_y() for b in buttons}) > 1
+    assert all(b.winfo_x() + b.winfo_width() <= flow.winfo_width() for b in buttons)
+    before = d._canvas.yview()[0]
+    d._offers[13].button.event_generate("<MouseWheel>", delta=-120)
+    d.update()
+    assert d._canvas.yview()[0] > before
+
+
+def test_the_guidelines_run_on_the_lyrics_only_when_switched_on(app, monkeypatch):
+    monkeypatch.setattr(GL, "apply_guidelines", lambda p: lyrics_of(("beddo", [BED])))
+    monkeypatch.setattr(LY, "prepare_lyrics", lambda text, rom: lyrics_of(("beddo", [])))
+    jobs = []
+    monkeypatch.setattr(app.bg, "start", lambda fn, *a, name="": jobs.append(fn))
+    song, = make(app.tmp, "s.mp3")
+    app.set_song(song)
+    app.lyrics.insert("1.0", "beddo")
+    for on, found in ((True, [BED]), (False, [])):
+        app.km_var.set(on)
+        app.mode = "idle"
+        app.start()
+        assert jobs[-1](None, None).lines[0].suggestions == found
+
+
+def test_the_guidelines_checkbox_is_remembered_and_passed_to_the_job(app, monkeypatch):
+    app.root.deiconify()
+    dlg = gui.SettingsDialog(app.root, app.device_var, app.refiner_var, app._page_bg(), app.px, km_var=app.km_var,
+                             on_km=app._save_settings)
+    try:
+        assert app.km_var.get() is True and dlg.km_check.cget("text") == "Follow the Karaoke Mugen guidelines"
+        dlg.km_check.invoke()
+        assert store.load_settings(app.home).km_rules is False
+    finally:
+        dlg.destroy()
+        app.root.withdraw()
+    seen = {}
+    app.refresh_status()
+    app.status.items["ffmpeg"].path = Path("ffmpeg.exe")
+    app.status.items["aligner"].path = Path("aligner")
+    monkeypatch.setattr(app, "refresh_status", lambda: app.status)
+    monkeypatch.setattr(app.bg, "start", lambda fn, job, name="": seen.update(job=job))
+    app._job_args = (Path("s.mp3"), Path("s.ass"))
+    app._readings = {"BED": "beddo"}
+    app._launch(["ki mi"])
+    assert seen["job"].km_rules is False and seen["job"].readings == {"BED": "beddo"}

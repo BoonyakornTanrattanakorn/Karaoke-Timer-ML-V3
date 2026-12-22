@@ -61,7 +61,7 @@ def test_full_run_cleans_the_lyrics_and_reports(ready, capsys):
     cap = capsys.readouterr()
     assert rc == 0 and ready.out.exists()
     job = ready.calls[0]
-    assert job.lyrics == ["ki mi no na ma e", "sa yo na ra"] and job.device == "cpu" and job.song == ready.song
+    assert job.lyrics == ["ki mi no na ma he", "sa yo na ra"] and job.device == "cpu" and job.song == ready.song
     assert "Left out" in cap.err or "section tag" in cap.err  # the cleaning is shown, not silent
     assert "wrote" in cap.out and "Timed 4 lines. 1 is marked CHECK." in cap.out and "CHECK means" in cap.out
     assert "note: Fine timing was not applied." in cap.out
@@ -181,3 +181,31 @@ def test_verbose_shows_the_details_and_plain_runs_do_not(ready, monkeypatch, cap
     assert "lyrics: 4 lines" in err and "Device: cpu" in err and "WARNING: output.demo: a record" in err
     assert err.count("Step 2 of 5") == 0 and "[2/5] x" in err  # the step is announced once
     assert [ln.strip() for ln in err.splitlines() if "progress" in ln] == ["progress 5%", "progress 20%", "progress 90%", "progress 100%"]
+
+
+@pytest.mark.parametrize("flags, applied, accepted", [
+    ([], True, False), (["--accept-suggestions"], True, True), (["--no-km-rules", "--accept-suggestions"], False, False),
+])
+def test_guidelines_and_suggestions(ready, monkeypatch, capsys, flags, applied, accepted):
+    from kugiri.app.lyrics import Suggestion
+
+    seen = []
+
+    def apply(prepared):
+        seen.append("apply")
+        prepared.lines[1].suggestions = [Suggestion("na", "NA", "English word")]
+        prepared.lines[1].warn = "look at this"
+        return prepared
+
+    def accept_all(prepared):
+        seen.append("accept")
+        return prepared
+
+    monkeypatch.setattr(H.GL, "apply_guidelines", apply)
+    monkeypatch.setattr(H.GL, "accept_all", accept_all)
+    assert H.main(["--song", str(ready.song), "--lyrics", str(ready.lyr), "--out", str(ready.out)] + flags) == 0
+    err = capsys.readouterr().err
+    assert ready.calls[0].km_rules is applied
+    assert seen == (["apply", "accept"] if accepted else ["apply"] if applied else [])
+    assert ("na -> NA (English word)" in err) is (applied and not accepted)
+    assert ("look at this" in err) is applied

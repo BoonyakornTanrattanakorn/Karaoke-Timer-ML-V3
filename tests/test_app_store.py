@@ -7,7 +7,7 @@ from kugiri.app import store
 
 
 def test_round_trip_keeps_every_field(tmp_path):
-    s = store.Settings("gpu", "m.pt", "D:/music", True, "a", "b", "c", "me, myself", "e", "f", "g")
+    s = store.Settings("gpu", "m.pt", "D:/music", True, False, "a", "b", "c", "me, myself", "e", "f", "g")
     store.save_settings(s, tmp_path)
     assert store.load_settings(tmp_path) == s
     data = json.loads(store.settings_path(tmp_path).read_text(encoding="utf-8"))
@@ -40,7 +40,8 @@ def test_text_is_capped_and_the_defaults_are_empty():
     s = store.Settings(timing_by="x" * 5000).normalised()
     assert len(s.timing_by) == store.MAX_TEXT
     d = store.Settings()
-    assert all(getattr(d, f.name) in ("", False, "auto") for f in fields(d))
+    assert d.km_rules is True  # the one switch that starts on
+    assert all(getattr(d, f.name) in ("", False, "auto") for f in fields(d) if f.name != "km_rules")
 
 
 def test_script_props_carry_the_remembered_fields_and_the_given_title():
@@ -48,3 +49,12 @@ def test_script_props_carry_the_remembered_fields_and_the_given_title():
     p = s.script_props("Song title")
     assert (p.title, p.original_timing, p.original_script, p.update_details) == ("Song title", "T", "O", "U")
     assert s.script_props().title == ""
+
+
+def test_the_guidelines_switch_is_on_by_default_and_is_stored(tmp_path):
+    store.settings_path(tmp_path).write_text(json.dumps({"device": "cpu"}), encoding="utf-8")
+    assert store.load_settings(tmp_path).km_rules is True  # a file from before the setting
+    store.save_settings(store.Settings(km_rules=False), tmp_path)
+    assert store.load_settings(tmp_path).km_rules is False
+    store.settings_path(tmp_path).write_text(json.dumps({"km_rules": "no"}), encoding="utf-8")
+    assert store.load_settings(tmp_path).km_rules is True  # a damaged value: back to the default

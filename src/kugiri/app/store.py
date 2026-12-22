@@ -42,6 +42,7 @@ class Settings:
     refiner_path: str = ""  # explicit Stage B model file; "" = automatic
     last_dir: str = ""  # where the file dialogs start
     show_details: bool = False  # the log panel of the window
+    km_rules: bool = True  # follow the Karaoke Mugen guidelines (spelling of the lyrics, layout of the file)
     # script properties of the .ass file that are remembered (the title is not: it follows the song)
     original_script: str = ""
     original_translation: str = ""

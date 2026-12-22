@@ -42,11 +42,22 @@ wrong, the full error. It can be switched on at any time, also in the middle of 
 **Copy** puts it on the clipboard. The progress bar follows the real work of the models where that is known (the second
 step shows nothing in between for a song under 8 minutes, the speech model then runs in one go).
 
-**Lyrics.** One sung line per text line. Romaji and English are used as they are. Ordinary Japanese lyrics (kanji and
+**Lyrics.** One sung line per text line. Romaji and English are used as they are, apart from the spelling rules below. Ordinary Japanese lyrics (kanji and
 kana) are turned into romaji for you, and the result is shown **before** anything is timed, because readings of kanji in
 songs are often not the dictionary readings: please read it and fix what is wrong. Section tags such as `[Chorus]`,
 time stamps such as `[01:23.45]`, symbols, emoji, text faces, invisible filler characters and blank lines are removed,
 and the preview shows what was removed. (Some symbols count as letters, and the timing model could not read a syllable next to one.)
+
+**Karaoke Mugen guidelines.** Lyrics and file follow Karaoke Mugen's guide ([basics](https://docs.karaokes.moe/contrib-guide/create-karaoke/karaoke/index.html),
+[advanced](https://docs.karaokes.moe/contrib-guide/create-karaoke/advanced-timing/index.html)); switch it off in "Settings…" or with `--no-km-rules`.
+
+- Done for you: particles are written `wo` and `he`, Japanese in lower case and English in CAPITALS, English words cut into
+  syllables (`CHO|CO|LA|TE`), pauses timed, syllables of 1.2 s or more filled gradually (`\kf`), lines split at pauses over 0.5 s.
+- Suggested in the preview, because only a person can be sure: English written the Japanese way (`beddo` → `BED`; it is
+  still timed the way it is sung),
+  `konya` → `kon'ya`, long lines, and parts in `[ ]` that may not be sung.
+- Not checked, please listen: background voices and duets (styles Choir / Duo), spoken parts, repeated vowels, and
+  whether a word is sung with more or fewer syllables than written.
 
 **Your files** are in `%LOCALAPPDATA%\Kugiri` (set `KUGIRI_APP_HOME` to use another folder; delete the folder to remove
 everything it downloaded). If something goes wrong the window says what, and details are in `kugiri-app.log` there.
@@ -144,11 +155,12 @@ uv run python scripts/mora_survey.py
 | `src/kugiri/eval/metrics.py` | Boundary metrics (T1/T2/T3 from proposal §1a) |
 | `src/kugiri/joint/` | Stage B: model that reads audio and lyrics together; hidden-state features, packing, train / infer CLIs |
 | `src/kugiri/refine/` | Older Stage B: 5 ms log-mel features, CNN on 1 s windows, train / infer / report CLIs |
-| `src/kugiri/app/` | Window for users: first-run downloads, lyrics clean-up, runs the pipeline; `dropping.py` decides what dropped files do |
+| `src/kugiri/app/` | Window for users: first-run downloads, lyrics clean-up, runs the pipeline; `guidelines.py` holds the spelling rules, `dropping.py` decides what dropped files do |
 | `src/kugiri/align/` | Stage A: NextFire CTC alignment, robust mode, review flags |
-| `src/kugiri/output/` | Stage C: syllabifier, `.ass` writer (karaoke comments + the fx lines a player shows), `time_song` command |
+| `src/kugiri/output/` | Stage C: syllabifier (English cuts from `km_words.tsv`), `.ass` writer (karaoke comments + the fx lines a player shows), `time_song` command |
 
 ## Licence
 
 Code: MIT ([LICENSE](LICENSE)). Model weights: CC BY-NC-SA 4.0, at [boonyakorn-tan/kugiri](https://huggingface.co/boonyakorn-tan/kugiri). The Karaoke Mugen database is ODbL and its
 lyrics/timing CC BY-SA 4.0; media and raw karas are never redistributed.
+`src/kugiri/output/km_words.tsv` (counts and usual cuts of single words, no lyrics) is derived from those lyrics and is CC BY-SA 4.0 too, © the Karaoke Mugen contributors.
