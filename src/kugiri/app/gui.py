@@ -100,8 +100,10 @@ def open_path(path: Path) -> None:
 
 
 def show_in_folder(path: Path) -> None:
-    if sys.platform == "win32":
-        subprocess.Popen(["explorer", f"/select,{path}"])
+    if sys.platform == "win32" and path.is_file():
+        # Explorer opens Documents for anything it cannot read: a relative path, forward slashes, or the quotes that
+        # a list argument puts around "/select,..." when the path has a space. So: one string, only the path quoted.
+        subprocess.Popen(f'explorer /select,"{os.path.abspath(path)}"')
     else:
         open_path(path.parent)
 
@@ -165,10 +167,40 @@ class FlowFrame(ttk.Frame):
             self.configure(height=y + line)
 
 
+SPLIT_HINT = " Click where the second line should start and press Enter."
+
+
+class Piece:
+    """One field of a row of the review window (a row has one until it is split)."""
+
+    def __init__(self, frame: ttk.Frame, var: tk.StringVar, entry: tk.Entry, warning: ttk.Label | None, glue: str):
+        self.frame, self.var, self.entry, self.warning = frame, var, entry, warning
+        self.glue = glue  # what stood between this piece and the one before it
+
+
+class Row:
+    """The fields that one pasted line became. ``get`` / ``set`` treat them as one text, for the suggestion buttons:
+    a split does not take a word away from its button."""
+
+    SEP = "\x1f"  # cannot be typed, and ends a word
+
+    def __init__(self, box: ttk.Frame, colour: str, long: bool):
+        self.box, self.colour, self.long = box, colour, long
+        self.pieces: list[Piece] = []
+
+    def get(self) -> str:
+        return self.SEP.join(p.var.get() for p in self.pieces)
+
+    def set(self, text: str) -> None:
+        for p, t in zip(self.pieces, text.split(self.SEP)):
+            if p.var.get() != t:
+                p.var.set(t)
+
+
 class Offer:
     """One suggestion button of one line. ``state``: open (can be used), used (can be undone) or gone."""
 
-    def __init__(self, row: int, var: tk.StringVar, suggestion: LY.Suggestion):
+    def __init__(self, row: int, var: Row, suggestion: LY.Suggestion):
         self.row, self.var, self.suggestion = row, var, suggestion
         self.key = (suggestion.old, suggestion.new)
         self.button: ttk.Button | None = None
@@ -206,8 +238,8 @@ class Offer:
 
 
 class LyricsPreview(tk.Toplevel):
-    """Modal list: what was pasted on the left, what will be timed on the right (editable). ``self.result`` is the
-    list of lines after OK, or None after Cancel; ``self.readings`` how the accepted English words are sung."""
+    """Modal list: what was pasted on the left, what will be timed on the right (editable; Enter splits a line at
+    the cursor). ``self.result`` is the list of lines after OK, or None after Cancel; ``self.readings`` how the accepted English words are sung."""
 
     def __init__(self, parent: tk.Misc, prepared: LY.PreparedLyrics, px=lambda n: n):
         super().__init__(parent)
@@ -215,7 +247,9 @@ class LyricsPreview(tk.Toplevel):
         self.transient(parent)
         self.result: list[str] | None = None
         self.readings: dict[str, str] = {}
-        self._entries: list[tk.StringVar] = []
+        self._entries: list[tk.StringVar] = []  # every field, in the order of the song
+        self._rows: list[Row] = []
+        self._px = px
         self._offers: list[Offer] = []
         self._traces: list[tuple[tk.StringVar, str]] = []
         self._batch = False  # several fields are being changed at once
@@ -240,7 +274,9 @@ class LyricsPreview(tk.Toplevel):
         ttk.Label(head, wraplength=px(840), text=(
             ("The computer guesses how kanji are read, and songs often read them differently. " if c["converted"] else "")
             + "Please read the right-hand column and fix any line that is wrong (type it in romaji, the way it is sung). "
-            "Words in CAPITAL LETTERS are treated as English. A line you empty is skipped.")).pack(anchor="w")
+            "Words in CAPITAL LETTERS are treated as English. A line you empty is skipped. To split a line, click where "
+            "the second one should start and press Enter; Backspace at the start of the new line joins them again.")
+        ).pack(anchor="w")
         self.bar = self.bar_btn = None
         words = len({(s.old, s.new) for ln in prepared.lines for s in ln.suggestions})
         if words:
@@ -296,34 +332,102 @@ class LyricsPreview(tk.Toplevel):
         ttk.Label(left, text=ln.original, wraplength=px(330), foreground=MUTED if ln.kind == "removed" else "").pack(anchor="w")
         if ln.note:
             ttk.Label(left, text=ln.note, wraplength=px(330), foreground=MUTED, font=F(8)).pack(anchor="w")
-        var = tk.StringVar(value=ln.text)
-        self._entries.append(var)
         right = ttk.Frame(inner)
         right.grid(row=i, column=1, sticky="nsew", pady=px(2))
         right.columnconfigure(0, weight=1)
-        e = tk.Entry(right, textvariable=var, background=colour, relief="solid", borderwidth=1,
-                     font=F(10))
-        e.grid(row=0, column=0, sticky="ew", ipady=px(2))
-        if ln.warn:
+        box = ttk.Frame(right)
+        box.grid(row=0, column=0, sticky="ew")
+        long = bool(ln.warn) and ln.warn == GL.long_warning(ln.text)  # this warning follows the fields
+        row = Row(box, colour, long)
+        self._rows.append(row)
+        self._add_piece(i, len(row.pieces), ln.text)
+        if ln.warn and not long:
             ttk.Label(right, text=ln.warn, wraplength=px(450), foreground=BAD, font=F(8)).grid(
                 row=1, column=0, sticky="w")
         if ln.suggestions:
-            self._add_offers(right, i, var, ln.suggestions, px)
+            self._add_offers(right, i, row, ln.suggestions, px)
 
-    def _add_offers(self, right: tk.Misc, i: int, var: tk.StringVar, suggestions: list[LY.Suggestion], px) -> None:
+    def _add_piece(self, i: int, at: int, text: str, glue: str = "") -> Piece:
+        """A new field as number ``at`` of row ``i``."""
+        row, px = self._rows[i], self._px
+        frame = ttk.Frame(row.box)
+        frame.pack(fill="x", **({"after": row.pieces[at - 1].frame, "pady": (px(3), 0)} if at else {}))
+        var = tk.StringVar(value=text)
+        entry = tk.Entry(frame, textvariable=var, background=row.colour, relief="solid", borderwidth=1, font=F(10))
+        entry.pack(fill="x", ipady=px(2))
+        warning = ttk.Label(frame, wraplength=px(450), foreground=BAD, font=F(8)) if row.long else None
+        piece = Piece(frame, var, entry, warning, glue)
+        self._entries.insert(self._entries.index(row.pieces[at - 1].var) + 1 if at else len(self._entries), var)
+        row.pieces.insert(at, piece)
+        for key in ("<Return>", "<KP_Enter>"):
+            entry.bind(key, lambda _e: self.split(i, piece))
+        entry.bind("<Control-Return>", lambda _e: None)  # not a split: it goes on to the window's OK
+        entry.bind("<BackSpace>", lambda _e: self.join(i, piece))
+        self._traces.append((var, var.trace_add("write", lambda *_a: self._edited(i))))
+        self._warn(piece)
+        return piece
+
+    def _warn(self, piece: Piece) -> None:
+        if piece.warning is None:
+            return
+        text = GL.long_warning(piece.var.get().strip())
+        if text:
+            piece.warning.configure(text=text + SPLIT_HINT)
+            piece.warning.pack(anchor="w")
+        else:
+            piece.warning.pack_forget()
+
+    def split(self, i: int, piece: Piece) -> str:
+        """Cut the field at its cursor; what follows becomes the next line."""
+        text, at = piece.var.get(), piece.entry.index("insert")
+        head, tail = text[:at].rstrip(), text[at:].lstrip()
+        if head and tail:  # at either end there is nothing to cut off
+            glue = " " if len(head) + len(tail) < len(text) else ""
+            new = self._add_piece(i, self._rows[i].pieces.index(piece) + 1, tail, glue)
+            piece.var.set(head)
+            new.entry.focus_set()
+            new.entry.icursor(0)
+            self.update_idletasks()
+            if new.entry.winfo_rooty() + new.entry.winfo_height() > self._canvas.winfo_rooty() + self._canvas.winfo_height():
+                self._canvas.yview_scroll(1, "units")
+        return "break"
+
+    def join(self, i: int, piece: Piece) -> str | None:
+        """Backspace at the very start of a split-off field puts it back on the end of the field above."""
+        pieces = self._rows[i].pieces
+        n = pieces.index(piece)
+        if not n or piece.entry.index("insert") or piece.entry.selection_present():
+            return None  # an ordinary Backspace
+        above = pieces[n - 1]
+        head, tail = above.var.get(), piece.var.get()
+        glue = piece.glue if head and tail else ""
+        above.var.set(head + glue + tail)
+        for var, name in [t for t in self._traces if t[0] is piece.var]:
+            var.trace_remove("write", name)
+            self._traces.remove((var, name))
+        del self._entries[self._entries.index(piece.var)]
+        pieces.remove(piece)
+        piece.frame.destroy()
+        above.entry.focus_set()
+        above.entry.icursor(len(head))
+        self._edited(i)
+        return "break"
+
+    def _add_offers(self, right: tk.Misc, i: int, row: Row, suggestions: list[LY.Suggestion], px) -> None:
         flow = FlowFrame(right, gap=px(4))
         flow.grid(row=2, column=0, sticky="ew", pady=(px(2), px(2)))
         for s in {(s.old, s.new): s for s in suggestions}.values():  # a word twice in a line: one button
-            offer = Offer(i, var, s)
+            offer = Offer(i, row, s)
             offer.button = ttk.Button(flow, command=lambda o=offer: self.toggle(o))
             if s.why:
                 Tooltip(offer.button, s.why)
             offer.refresh()
             flow.add(offer.button)
             self._offers.append(offer)
-        self._traces.append((var, var.trace_add("write", lambda *_a, row=i: self._edited(row))))
 
     def _edited(self, row: int) -> None:
+        for p in self._rows[row].pieces:
+            self._warn(p)
         for o in self._offers:
             if o.row == row:
                 o.refresh()
@@ -377,6 +481,7 @@ class LyricsPreview(tk.Toplevel):
             var.trace_remove("write", name)
         self._traces.clear()
         self._offers.clear()
+        self._rows.clear()
         self._entries.clear()  # tkinter variables must be freed on this (the main) thread, not by a later garbage collection
         self.destroy()
 

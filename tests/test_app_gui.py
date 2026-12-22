@@ -2,6 +2,7 @@
 Needs a display (skipped without one); the window stays hidden."""
 
 import json
+import sys
 import time
 import types
 from pathlib import Path
@@ -406,6 +407,71 @@ def test_suggestions_work_on_the_field_as_edited_and_go_off_when_the_word_is_gon
     assert b.state == "open" and not b.button.instate(["disabled"]) and not d.bar_btn.instate(["disabled"])
     d.accept()
     assert d.result == ["beddo"] and not d._offers and not d._entries
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Explorer")
+def test_show_in_folder_quotes_only_the_path_for_explorer(tmp_path, monkeypatch):
+    ran, opened = [], []
+    monkeypatch.setattr(gui.subprocess, "Popen", ran.append)
+    monkeypatch.setattr(gui, "open_path", opened.append)
+    song = tmp_path / "my songs, vol 2" / "a song.ass"
+    song.parent.mkdir()
+    song.write_text("x")
+    gui.show_in_folder(song)
+    assert ran == [f'explorer /select,"{song}"'] and not opened
+    song.unlink()  # moved away since: its folder, not Documents
+    gui.show_in_folder(song)
+    assert len(ran) == 1 and opened == [song.parent]
+
+
+def test_enter_splits_a_line_at_the_cursor_and_backspace_joins_it_again(preview):
+    d = preview(lyrics_of(("kimi no koe", []), ("sora", [])))
+    first = d._rows[0].pieces[0]
+    for at in (0, len("kimi no koe")):  # nothing to cut off at either end
+        first.entry.icursor(at)
+        d.split(0, first)
+    assert fields_of(d) == ["kimi no koe", "sora"]
+    first.entry.focus_force()
+    first.entry.icursor(len("kimi "))
+    d.update()
+    first.entry.event_generate("<Return>")
+    d.update()
+    assert fields_of(d) == ["kimi", "no koe", "sora"] and d.lines() == ["kimi", "no koe", "sora"]
+    second = d._rows[0].pieces[1]
+    second.entry.icursor(2)
+    assert d.join(0, second) is None  # an ordinary Backspace
+    second.entry.icursor(0)
+    d.join(0, second)
+    assert fields_of(d) == ["kimi no koe", "sora"] and first.entry.index("insert") == len("kimi")
+    first.entry.icursor(2)  # inside a word: joined without a space
+    d.split(0, first)
+    d.join(0, d._rows[0].pieces[1])
+    assert fields_of(d) == ["kimi no koe", "sora"]
+
+
+def test_suggestions_still_work_on_a_split_line(preview):
+    d = preview(lyrics_of(("beddo de rabu", [BED, LOVE])))
+    bed, love = d._offers
+    piece = d._rows[0].pieces[0]
+    piece.entry.icursor(len("beddo "))
+    d.split(0, piece)
+    bed.button.invoke()
+    love.button.invoke()
+    assert fields_of(d) == ["BED", "de LOVE"] and bed.state == love.state == "used"
+    bed.button.invoke()
+    assert fields_of(d) == ["beddo", "de LOVE"]
+    d.accept()
+    assert d.result == ["beddo", "de LOVE"] and not d._rows
+
+
+def test_the_long_line_warning_goes_once_the_line_is_split(preview):
+    text = "kimi no namae wo yobu koe ga kikoeru yoru no sora ni hoshi ga"
+    d = preview(LY.PreparedLyrics([LY.LyricLine(text, text, "plain", warn=GL.long_warning(text))]))
+    piece = d._rows[0].pieces[0]
+    assert piece.warning.winfo_manager() and "press Enter" in piece.warning.cget("text")
+    piece.entry.icursor(text.index("yoru"))
+    d.split(0, piece)
+    assert not any(p.warning.winfo_manager() for p in d._rows[0].pieces)
 
 
 def test_without_suggestions_there_is_no_bar_and_no_buttons(preview):

@@ -56,6 +56,7 @@ and the preview shows what was removed. (Some symbols count as letters, and the 
 - Suggested in the preview, because only a person can be sure: English written the Japanese way (`beddo` → `BED`; it is
   still timed the way it is sung),
   `konya` → `kon'ya`, long lines, and parts in `[ ]` that may not be sung.
+  To split a line in the preview, click where the second line should start and press Enter.
 - Not checked, please listen: background voices and duets (styles Choir / Duo), spoken parts, repeated vowels, and
   whether a word is sung with more or fewer syllables than written.
 

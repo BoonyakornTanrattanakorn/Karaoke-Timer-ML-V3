@@ -267,6 +267,10 @@ def apply_guidelines(prepared: PreparedLyrics) -> PreparedLyrics:
                                     for ln in prepared.lines])
 
 
+def long_warning(text: str) -> str:
+    return f"Long line ({len(text)} characters). Consider splitting it in two." if len(text) > LONG_LINE else ""
+
+
 def _line(ln: LyricLine, shout: bool, ha: bool) -> LyricLine:
     start = ln.text.lower() if shout else ln.text
     cased, ask = fix_case(start)
@@ -274,7 +278,7 @@ def _line(ln: LyricLine, shout: bool, ha: bool) -> LyricLine:
     text = cased if "filler" in ln.note else fix_particles(cased, ha)
     notes = (["Japanese in lower case, English in capitals"] if cased != ln.text else []) \
         + (["particles as Karaoke Mugen writes them"] if text != cased else [])
-    warn = ln.warn or (f"Long line ({len(text)} characters). Consider splitting it in two." if len(text) > LONG_LINE else "")
+    warn = ln.warn or long_warning(text)
     sug = suggest(text)
     sug += [s for s in ask if all(s.old != x.old for x in sug)]
     note = ", ".join([x for x in [ln.note, *notes] if x])
