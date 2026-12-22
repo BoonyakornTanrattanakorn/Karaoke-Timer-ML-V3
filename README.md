@@ -11,7 +11,7 @@ You need a Windows PC, a song (any audio or video file) and its lyrics. Nothing 
    the program's parts. This is a **big download, about 2.3 GB** (mostly PyTorch, the AI library), plus a few dozen MB
    for `uv` and Python. A black window shows the progress; leave it open. It closes by itself when Kugiri opens.
 3. Kugiri's window then downloads its models **once, about 1.4 GB more**: the listening model (1.26 GB), ffmpeg
-   (109 MB, skipped if you already have it) and, when it is published, the fine-timing model (about 20 MB).
+   (109 MB, skipped if you already have it) and the fine-timing model (20 MB).
    Progress is shown; Cancel keeps what was downloaded, and the next start continues from there.
    After that, Kugiri works without internet. In total plan on about **3.7 GB of downloads** and roughly 10 GB of free
    disk space (an estimate: the installed size could not be measured here).
@@ -124,5 +124,5 @@ uv run python scripts/mora_survey.py
 
 ## Licence
 
-Code: MIT ([LICENSE](LICENSE)). Model weights: CC BY-NC-SA 4.0. The Karaoke Mugen database is ODbL and its
+Code: MIT ([LICENSE](LICENSE)). Model weights: CC BY-NC-SA 4.0, at [boonyakorn-tan/kugiri](https://huggingface.co/boonyakorn-tan/kugiri). The Karaoke Mugen database is ODbL and its
 lyrics/timing CC BY-SA 4.0; media and raw karas are never redistributed.

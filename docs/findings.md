@@ -323,7 +323,7 @@ it. Always choosing the best place would bring the baseline from 46.6 to about 3
 
 ## Open Decisions
 
-- Closed on 22 Dec: the code is MIT, the model weights CC BY-NC-SA 4.0. The upload to Hugging Face is still to be done.
+- Closed on 22 Dec: the code is MIT, the model weights CC BY-NC-SA 4.0. They are published at `boonyakorn-tan/kugiri` on Hugging Face.
 - Closed on 22 Dec: `v3` is final as paused at step 15,000. `last_15000.pt` is kept, so the run could still go on.
 
 ---

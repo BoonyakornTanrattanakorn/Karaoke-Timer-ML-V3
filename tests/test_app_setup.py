@@ -57,7 +57,9 @@ def test_packaged_manifest_is_valid_and_pinned():
     assert {f.name for f in m.aligner.files} >= {"model.safetensors", "config.json", "vocab.json"}
     assert all(f.url.startswith("https://") and len(f.sha256) == 64 and f.size for f in m.aligner.files)
     assert m.ffmpeg.url.startswith("https://") and len(m.ffmpeg.sha256) == 64
-    assert m.refiner.model is not None and m.refiner.model.url is None and not m.refiner.downloadable
+    r = m.refiner.model
+    assert m.refiner.downloadable and r.url.startswith("https://huggingface.co/") and len(r.sha256) == 64 and r.size
+    assert len(r.url.split("/resolve/")[1].split("/")[0]) == 40  # a fixed revision, not a branch
 
 
 def test_manifest_rejects_unchecked_or_insecure_downloads():
@@ -74,7 +76,7 @@ def test_manifest_rejects_unchecked_or_insecure_downloads():
     bad(lambda d: d["aligner"].update(revision="main"))
     bad(lambda d: d["aligner"]["files"][0].pop("sha256"))
     bad(lambda d: d["aligner"]["files"][0].update(name="../evil"))
-    bad(lambda d: d["refiner"]["files"][0].update(url="https://x.invalid/model.pt"))  # url without sha256
+    bad(lambda d: d["refiner"]["files"][0].update(url="https://x.invalid/model.pt", sha256=None))  # url without sha256
     bad(lambda d: d.update(schema=2))
     bad(lambda d: d.pop("ffmpeg"))
 

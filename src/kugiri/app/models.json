@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "note": "What the app downloads on first run. Every download needs a SHA-256. To ship the Stage B refiner: upload the files, then fill in url, sha256 and size of each refiner file below (model.pt is the one that matters) and change 'name'. Nothing else needs to change.",
+  "note": "What the app downloads on first run. Every download needs a SHA-256. To ship a new Stage B refiner: upload the file, then fill in url (with the revision), sha256 and size below and change 'name'. Nothing else needs to change.",
   "aligner": {
     "repo": "NextFire/mms-300m-ForcedAligner-karaoke-ja-Latn",
     "revision": "2ab2b5f46539ee284703c281f286b01d2410ee12",
@@ -26,9 +26,7 @@
     "name": "joint_v3",
     "local_dir": "refine/joint_v3",
     "files": [
-      {"name": "model.pt", "required": true, "url": null, "sha256": null, "size": null},
-      {"name": "infer_config.json", "required": false, "url": null, "sha256": null, "size": null},
-      {"name": "bias.json", "required": false, "url": null, "sha256": null, "size": null}
+      {"name": "model.pt", "required": true, "url": "https://huggingface.co/boonyakorn-tan/kugiri/resolve/6250c4609d39ca2a157b712463a70c67caff23db/model.pt", "sha256": "fa667ab90d2c425d8d9071783b1f6580909f637fd4c8be14c4308c7453144a8e", "size": 20770655}
     ]
   }
 }
