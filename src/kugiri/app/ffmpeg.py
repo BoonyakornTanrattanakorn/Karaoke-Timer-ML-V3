@@ -1,4 +1,5 @@
-"""ffmpeg: use the one on PATH, else the pinned build the app downloaded into its own folder.
+"""ffmpeg: use the one on PATH, else the pinned build the app downloaded into its own folder (Windows), else the one
+that came with the program's parts (Linux and macOS: the imageio-ffmpeg package, pinned in uv.lock).
 
 The Windows build comes as a zip with a few hundred files; only ``bin/ffmpeg.exe`` (and the licence text) is
 kept. The archive is never extracted as a whole: the one member we want is copied, in chunks, to a name that
@@ -18,6 +19,7 @@ from pathlib import Path
 from kugiri.app.download import Progress, download_file
 from kugiri.app.errors import Cancelled, UserError
 from kugiri.app.manifest import FfmpegSpec
+from kugiri.output.adapter import bundled_ffmpeg
 
 MAX_EXE_BYTES = 600 * 1024 * 1024  # a real ffmpeg.exe is ~100 MB; anything wildly bigger is not what we pinned
 EXE_NAME = "ffmpeg.exe" if sys.platform == "win32" else "ffmpeg"
@@ -40,11 +42,11 @@ def installed_ffmpeg(home: Path, spec: FfmpegSpec) -> Path | None:
 
 
 def find_ffmpeg(home: Path, spec: FfmpegSpec) -> Path | None:
-    """ffmpeg on PATH, else the app's copy, else None."""
+    """ffmpeg on PATH, else the app's copy, else the one from the imageio-ffmpeg package, else None."""
     on_path = shutil.which("ffmpeg")
     if on_path:
         return Path(on_path)
-    return installed_ffmpeg(home, spec)
+    return installed_ffmpeg(home, spec) or bundled_ffmpeg()
 
 
 def _check_runs(exe: Path) -> None:

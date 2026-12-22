@@ -21,7 +21,7 @@ ml = [
     "yohane",  # baseline (MIT): NextFire forced aligner
 ]
 sep = ["audio-separator[gpu]>=0.30"]
-# The desktop app (src/kugiri/app, launched by Kugiri.cmd). Same torch / transformers pins as "ml", but without
+# The desktop app (src/kugiri/app, launched by Kugiri.cmd / kugiri.sh). Same torch / transformers pins as "ml", but without
 # yohane (a git dependency: the end user has no git) -- nextfire.py has built-in fallbacks for the two yohane helpers.
 app = [
     "torch==2.15.0",
@@ -30,6 +30,8 @@ app = [
     "cutlet>=0.5,<1",  # kanji -> romaji (MIT; pulls fugashi, jaconv, mojimoji)
     "unidic-lite>=1.0.8,<2",  # dictionary for it (package MIT, UniDic data BSD-3-Clause)
     "tkinterdnd2>=0.4,<1",  # drag and drop of files into the window (MIT, bundles tkdnd)
+    # brings an ffmpeg program along on Linux and macOS; on Windows the app downloads one itself (models.json)
+    "imageio-ffmpeg>=0.6,<1; sys_platform != 'win32'",
 ]
 
 [dependency-groups]
@@ -39,7 +41,8 @@ dev = [
 ]
 
 [tool.uv.sources]
-torch = { index = "pytorch-cu132" }
+# macOS: the ordinary build from PyPI (Apple Silicon only)
+torch = { index = "pytorch-cu132", marker = "sys_platform != 'darwin'" }
 yohane = { git = "https://github.com/Japan7/yohane" }
 
 [[tool.uv.index]]

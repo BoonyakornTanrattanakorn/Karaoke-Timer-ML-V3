@@ -6,6 +6,7 @@ good enough (see :mod:`kugiri.output.retime`). This window only collects the tim
 
 from __future__ import annotations
 
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -23,7 +24,8 @@ WHAT = ("Pick a line that is timed wrong and say about when it starts; half a se
 
 
 class Player:
-    """Plays a piece of the song (Windows' own sound player; nothing to install)."""
+    """Plays a piece of the song with the system's own sound player: Windows' API, or a small command-line player that
+    macOS and most Linux desktops have. No player found = no Play button."""
 
     def __init__(self, song: Path, ffmpeg: Path):
         self.song, self.ffmpeg = song, ffmpeg
@@ -31,15 +33,20 @@ class Player:
         self._n = 0
         self._from = 0.0
         self._t0: float | None = None
+        self._proc: subprocess.Popen | None = None  # the running player (not on Windows)
 
     @staticmethod
-    def available() -> bool:
-        return sys.platform == "win32"
+    def command() -> list[str] | None:
+        """The command-line player that takes a WAV file as its last argument (Linux and macOS)."""
+        names = (["afplay"],) if sys.platform == "darwin" else (["pw-play"], ["paplay"], ["aplay", "-q"])
+        return next((c for c in names if shutil.which(c[0])), None)
+
+    @classmethod
+    def available(cls) -> bool:
+        return sys.platform == "win32" or cls.command() is not None
 
     def play(self, start_ms: float) -> None:
         """Raises RuntimeError / OSError if the piece cannot be read or played."""
-        import winsound
-
         self.stop()
         if self._dir is None:
             self._dir = tempfile.TemporaryDirectory(prefix="kugiri_play_", ignore_cleanup_errors=True)
@@ -52,7 +59,16 @@ class Player:
                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         if r.returncode != 0 or not wav.is_file() or wav.stat().st_size < 1000:
             raise RuntimeError(r.stderr.strip()[:200] or "there is no sound at that time")
-        winsound.PlaySound(str(wav), winsound.SND_FILENAME | winsound.SND_ASYNC | winsound.SND_NODEFAULT)
+        if sys.platform == "win32":
+            import winsound
+
+            winsound.PlaySound(str(wav), winsound.SND_FILENAME | winsound.SND_ASYNC | winsound.SND_NODEFAULT)
+        else:
+            cmd = self.command()
+            if cmd is None:
+                raise RuntimeError("no sound player was found")
+            self._proc = subprocess.Popen([*cmd, str(wav)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                          stderr=subprocess.DEVNULL)
         self._from, self._t0 = start, time.monotonic()
 
     def position(self) -> float | None:
@@ -66,7 +82,11 @@ class Player:
         return self._from + gone * 1000.0
 
     def stop(self) -> None:
-        if self._t0 is not None:
+        if self._proc is not None:
+            self._proc.terminate()
+            self._proc.wait()
+            self._proc = None
+        elif self._t0 is not None and sys.platform == "win32":
             import winsound
 
             winsound.PlaySound(None, winsound.SND_PURGE)

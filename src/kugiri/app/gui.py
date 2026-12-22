@@ -55,6 +55,8 @@ PROPS = (("title", "Title", "Shown at the top of the file. Follows the song's na
          ("update_details", "Update details", "What was changed."))
 
 
+MAC = sys.platform == "darwin"
+FONT_PLUS = 3 if MAC else 0  # a point is one pixel on a Mac: its own 13 pt text is as large as 10 pt elsewhere
 _fonts: dict[tuple[int, bool], tkfont.Font] = {}
 
 
@@ -62,8 +64,8 @@ def F(size: int = 10, bold: bool = False) -> tkfont.Font:
     """The default family at ``size`` points (named Tk fonts cannot be given a size in a tuple)."""
     key = (size, bold)
     if key not in _fonts:
-        _fonts[key] = tkfont.Font(family=tkfont.nametofont("TkDefaultFont").actual("family"), size=size,
-                                  weight="bold" if bold else "normal")
+        _fonts[key] = tkfont.Font(family=tkfont.nametofont("TkDefaultFont").actual("family"),
+                                  size=size + FONT_PLUS, weight="bold" if bold else "normal")
     return _fonts[key]
 
 
@@ -104,6 +106,8 @@ def show_in_folder(path: Path) -> None:
         # Explorer opens Documents for anything it cannot read: a relative path, forward slashes, or the quotes that
         # a list argument puts around "/select,..." when the path has a space. So: one string, only the path quoted.
         subprocess.Popen(f'explorer /select,"{os.path.abspath(path)}"')
+    elif MAC and path.is_file():
+        subprocess.Popen(["open", "-R", str(path)])
     else:
         open_path(path.parent)
 
@@ -119,7 +123,7 @@ class Tooltip:
     def __init__(self, widget: tk.Misc, text: str):
         self.widget, self.text, self.win = widget, text, None
         widget.bind("<Enter>", self.show, add="+")
-        for event in ("<Leave>", "<ButtonPress>", "<MouseWheel>", "<Destroy>"):
+        for event in ("<Leave>", "<ButtonPress>", "<MouseWheel>", "<Destroy>"):  # ButtonPress: also the wheel on Linux
             widget.bind(event, self.hide, add="+")
 
     def show(self, _e=None) -> None:
@@ -306,6 +310,9 @@ class LyricsPreview(tk.Toplevel):
         self._update_bar()
         for w in (canvas, inner, self):
             w.bind("<MouseWheel>", self._wheel, add="+")
+            if sys.platform.startswith("linux"):  # Tk 8.6 there reports the wheel as mouse buttons 4 and 5
+                w.bind("<Button-4>", lambda _e: canvas.yview_scroll(-1, "units"), add="+")
+                w.bind("<Button-5>", lambda _e: canvas.yview_scroll(1, "units"), add="+")
         foot = ttk.Frame(self, padding=(px(14), px(4), px(14), px(12)))
         foot.pack(fill="x")
         self.ok_btn = ttk.Button(foot, text="Looks good, make karaoke", command=self.accept, default="active")
@@ -314,6 +321,8 @@ class LyricsPreview(tk.Toplevel):
         self.cancel_btn.pack(side="right", padx=(0, px(8)))
         self.bind("<Escape>", lambda e: self.cancel())
         self.bind("<Control-Return>", lambda e: self.accept())
+        if MAC:
+            self.bind("<Command-Return>", lambda e: self.accept())
         self.protocol("WM_DELETE_WINDOW", self.cancel)
         self.wait_visibility()
         self.grab_set()
@@ -362,6 +371,8 @@ class LyricsPreview(tk.Toplevel):
         for key in ("<Return>", "<KP_Enter>"):
             entry.bind(key, lambda _e: self.split(i, piece))
         entry.bind("<Control-Return>", lambda _e: None)  # not a split: it goes on to the window's OK
+        if MAC:
+            entry.bind("<Command-Return>", lambda _e: None)
         entry.bind("<BackSpace>", lambda _e: self.join(i, piece))
         self._traces.append((var, var.trace_add("write", lambda *_a: self._edited(i))))
         self._warn(piece)
@@ -706,15 +717,20 @@ class KugiriApp:
         st = ttk.Style(self.root)
         if sys.platform == "win32" and "vista" in st.theme_names():
             st.theme_use("vista")
+        elif sys.platform.startswith("linux") and "clam" in st.theme_names():
+            st.theme_use("clam")  # the plainest of the built-in ones; Tk's default there looks like 1995
+        elif MAC:
+            self._light_windows()
         _fonts.clear()
         for name in ("TkDefaultFont", "TkTextFont", "TkMenuFont"):
             f = tkfont.nametofont(name)
-            f.configure(size=10)
-        tkfont.nametofont("TkFixedFont").configure(size=10)
+            f.configure(size=10 + FONT_PLUS)
+        tkfont.nametofont("TkFixedFont").configure(size=10 + FONT_PLUS)
         st.configure("Big.TButton", padding=(self.px(18), self.px(6)), font=F(11, True))
         st.configure("TButton", padding=(self.px(10), self.px(4)))
         st.configure("Small.TButton", padding=(self.px(8), self.px(1)))
-        self._link_font = tkfont.Font(family=F(10).actual("family"), size=10, underline=True)  # kept: a style keeps no reference
+        self._link_font = tkfont.Font(family=F(10).actual("family"), size=10 + FONT_PLUS,
+                                      underline=True)  # kept: a style keeps no reference
         st.configure("Link.TLabel", foreground=ACCENT, font=self._link_font)
         st.map("Link.TLabel", foreground=[("disabled", MUTED)])
         st.configure("Title.TLabel", font=F(16, True))
@@ -723,6 +739,17 @@ class KugiriApp:
         st.configure("Bad.TLabel", foreground=BAD)
         st.configure("Muted.TLabel", foreground=MUTED)
         st.configure("Accent.TLabel", foreground=ACCENT, font=F(10, True))
+
+    def _light_windows(self) -> None:
+        """macOS: keep every window light. The window's own colours are for a white background (dark mode: white on white)."""
+        def light(w) -> None:
+            try:
+                self.root.tk.call("::tk::unsupported::MacWindowStyle", "appearance", w, "aqua")
+            except tk.TclError as e:
+                log.info("cannot set the light appearance: %s", e)
+
+        light(self.root)
+        self.root.bind_class("Toplevel", "<Map>", lambda e: light(e.widget), add="+")
 
     def _reg(self, label: ttk.Label, offset: int = 40) -> ttk.Label:
         """Keep ``label`` wrapped to the window's width (minus ``offset`` pixels of margin and columns)."""
@@ -993,6 +1020,8 @@ class KugiriApp:
         self.root.bind("<Alt-o>", lambda e: self.btn_open_lyrics.invoke())
         self.root.bind("<Alt-m>", lambda e: self.btn_make.invoke())
         self.root.bind("<Control-Return>", lambda e: self.btn_make.invoke())
+        if MAC:
+            self.root.bind("<Command-Return>", lambda e: self.btn_make.invoke())
 
     def _lyrics_modified(self, _e=None) -> None:
         self.lyrics.edit_modified(False)

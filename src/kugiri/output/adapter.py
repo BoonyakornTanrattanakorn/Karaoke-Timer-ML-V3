@@ -38,15 +38,26 @@ class RefineUnavailable(RuntimeError):
     """Stage B cannot run for this input / checkpoint (the caller keeps the Stage A times)."""
 
 
+def bundled_ffmpeg() -> Path | None:
+    """The ffmpeg inside the imageio-ffmpeg package (the app installs it on Linux and macOS), None if not there."""
+    try:
+        import imageio_ffmpeg
+
+        exe = Path(imageio_ffmpeg.get_ffmpeg_exe())
+    except (ImportError, RuntimeError, OSError):
+        return None
+    return exe if exe.is_file() else None
+
+
 def find_ffmpeg(explicit: str | Path | None = None) -> str:
     if explicit:
         return str(explicit)
     if FFMPEG_DEFAULT.exists():
         return str(FFMPEG_DEFAULT)
-    found = shutil.which("ffmpeg")
+    found = shutil.which("ffmpeg") or bundled_ffmpeg()
     if not found:
         raise FileNotFoundError("ffmpeg not found (looked in C:/ffmpeg/bin and PATH); pass --ffmpeg")
-    return found
+    return str(found)
 
 
 def decode_audio(src: str | Path, dst: str | Path, *, ffmpeg: str | Path | None = None, sr: int = 44100) -> Path:
