@@ -1,12 +1,16 @@
 # Kugiri (区切り)
 
-Coarse-to-fine mora alignment for Japanese karaoke. Design and plan: [proposal.md](proposal.md).
+A Windows app that times Japanese karaoke: give it a song and its lyrics, and it writes an `.ass` file timed syllable by
+syllable. How it works: [proposal.md](proposal.md), results: [docs/findings.md](docs/findings.md).
 
-## Make a karaoke file (for users)
+## Download and use the app
 
 You need a Windows PC, a song (any audio or video file) and its lyrics. Nothing else has to be installed.
 
-1. Get this folder onto your PC and **double-click `Kugiri.cmd`**.
+1. **Download:** on this GitHub page press the green **Code** button, then **Download ZIP**
+   ([direct link](https://github.com/BoonyakornTanrattanakorn/Karaoke-Timer-ML-V3/archive/refs/heads/main.zip)). Right-click the
+   ZIP, choose **Extract All…**, open the extracted folder and **double-click `Kugiri.cmd`**. If Windows asks whether to
+   run it, allow it. Use the same file to start Kugiri every time.
 2. The first time, it installs `uv` (a small tool, for your Windows account only, no administrator rights) and then
    the program's parts. This is a **big download, about 2.3 GB** (mostly PyTorch, the AI library), plus a few dozen MB
    for `uv` and Python. A black window shows the progress; leave it open. It closes by itself when Kugiri opens.
