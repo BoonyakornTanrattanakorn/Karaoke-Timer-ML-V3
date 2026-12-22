@@ -8,6 +8,8 @@ import soundfile as sf
 
 from kugiri.data import separate as sep
 
+pytest.importorskip("soxr", reason="comes with the 'sep' extra")
+
 
 class FakeSeparator:
     """Mimics Separator.separate_numpy: stereo stems at 44.1 kHz; vocals = 0.5 * mix."""

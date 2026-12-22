@@ -32,8 +32,10 @@ GOOD_ZIP = zip_bytes({"ffmpeg-1.0-essentials/bin/ffmpeg.exe": b"MZ fake exe", "f
 
 @pytest.fixture(autouse=True)
 def isolated(monkeypatch, tmp_path):
-    """No ffmpeg on PATH, no real Hugging Face cache, a fake 'ffmpeg -version'."""
+    """No ffmpeg on PATH or in a package, no real Hugging Face cache, a fake 'ffmpeg -version'."""
     monkeypatch.setattr(FF.shutil, "which", lambda name: None)
+    monkeypatch.setattr(FF, "bundled_ffmpeg", lambda: None)
+    monkeypatch.setattr(FF, "EXE_NAME", "ffmpeg.exe")
     monkeypatch.setenv("HF_HUB_CACHE", str(tmp_path / "no-hf-cache"))
     monkeypatch.setattr(FF, "_check_runs", lambda exe: None)
     monkeypatch.setattr(sys, "platform", "win32")  # the pinned build is a Windows build

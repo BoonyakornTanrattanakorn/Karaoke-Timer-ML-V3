@@ -19,6 +19,7 @@ jobs:
     timeout-minutes: 60
     env:
       PYTHONUTF8: "1"
+      PYTHONFAULTHANDLER: "1"
     defaults:
       run:
         shell: bash

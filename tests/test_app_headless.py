@@ -23,7 +23,9 @@ def ready(monkeypatch, tmp_path):
     d.mkdir(parents=True)
     for n, b in aligner.items():
         (d / n).write_bytes(b)
-    exe = home / "tools" / "ffmpeg" / "1.0" / ("ffmpeg.exe" if sys.platform == "win32" else "ffmpeg")
+    monkeypatch.setattr("kugiri.app.ffmpeg.EXE_NAME", "ffmpeg.exe")
+    monkeypatch.setattr("kugiri.app.ffmpeg.bundled_ffmpeg", lambda: None)
+    exe = home / "tools" / "ffmpeg" / "1.0" / "ffmpeg.exe"
     exe.parent.mkdir(parents=True)
     exe.write_bytes(b"x")
     monkeypatch.setenv("KUGIRI_APP_HOME", str(home))

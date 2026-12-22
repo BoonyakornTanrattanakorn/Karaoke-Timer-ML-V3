@@ -76,7 +76,7 @@ def env(monkeypatch, tmp_path):
 def run_all(eng, job):
     bg = W.Background()
     bg.start(eng.run, job)
-    bg.join(30)
+    bg.join(180)  # the first one imports torch and transformers, slow on a cold machine
     return bg, bg.drain()
 
 
