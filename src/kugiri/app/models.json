@@ -23,8 +23,8 @@
     "license": "GPL-3.0-or-later (gyan.dev 'essentials' build, https://www.gyan.dev/ffmpeg/builds/)"
   },
   "refiner": {
-    "name": "pilot_v2",
-    "local_dir": "refine/pilot_v2",
+    "name": "joint_v3",
+    "local_dir": "refine/joint_v3",
     "files": [
       {"name": "model.pt", "required": true, "url": null, "sha256": null, "size": null},
       {"name": "infer_config.json", "required": false, "url": null, "sha256": null, "size": null},

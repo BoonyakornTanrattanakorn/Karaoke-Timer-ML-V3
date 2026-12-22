@@ -11,7 +11,7 @@ You need a Windows PC, a song (any audio or video file) and its lyrics. Nothing 
    the program's parts. This is a **big download, about 2.3 GB** (mostly PyTorch, the AI library), plus a few dozen MB
    for `uv` and Python. A black window shows the progress; leave it open. It closes by itself when Kugiri opens.
 3. Kugiri's window then downloads its models **once, about 1.4 GB more**: the listening model (1.26 GB), ffmpeg
-   (109 MB, skipped if you already have it) and, when it is published, the fine-timing model (about 12 MB).
+   (109 MB, skipped if you already have it) and, when it is published, the fine-timing model (about 20 MB).
    Progress is shown; Cancel keeps what was downloaded, and the next start continues from there.
    After that, Kugiri works without internet. In total plan on about **3.7 GB of downloads** and roughly 10 GB of free
    disk space (an estimate: the installed size could not be measured here).
@@ -84,7 +84,7 @@ uv run python -m kugiri.joint.pack --kids-file train.txt --out data/refine/pack/
 # 3. Train (one pass over 840 h takes about 26 min; --resume goes on after a stop)
 uv run python -m kugiri.joint.train --shards data/refine/pack/v1 /other/disk/pack/v1 --val-kids val.txt \
     --ssl-dir data/refine/ssl/v1 --out data/refine/joint/v3 --steps 90000 --eval-every 5000 --resume
-# 4. Use it on a finished Stage A run, or write one small file (about 21 MB) for time_song and the app
+# 4. Use it on a finished Stage A run, or write one small file (about 20 MB) for time_song and the app
 uv run python -m kugiri.joint.infer --run-name full_global_v2 --out-run joint_v3 --kids-file val.txt \
     --model data/refine/joint/v3/model.pt
 uv run python -m kugiri.joint.infer --model data/refine/joint/v3/model.pt --export data/refine/joint_v3/model.pt

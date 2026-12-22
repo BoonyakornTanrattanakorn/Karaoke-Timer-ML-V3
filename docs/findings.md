@@ -2,9 +2,9 @@
 
 ## Summary
 
-Kugiri times Japanese karaoke lyrics in three stages: **Stage A** (global aligner at 20 ms resolution) places every syllable, **Stage B** (boundary model) refines start and end times, and **Stage C** writes the Aegisub `.ass` file. Training uses 20,032 songs (840 h) from Karaoke Mugen with no song or related-version overlap across train, validation (`km_val`, 200 frozen songs, about 57,800 syllables), and test (`km_test`, 300 frozen songs, not yet scored).
+Kugiri times Japanese karaoke lyrics in three stages: **Stage A** (global aligner at 20 ms resolution) places every syllable, **Stage B** (boundary model) refines start and end times, and **Stage C** writes the Aegisub `.ass` file. Training uses 20,032 songs (840 h) from Karaoke Mugen with no song or related-version overlap across train, validation (`km_val`, 200 frozen songs, about 57,800 syllables), and test (`km_test`, 300 frozen songs, scored once at the end).
 
-**Where quality stands.** Replacing the per-boundary window Stage B model with a joint audio-and-lyrics model cut validation onset MAE from **53.3 ms** (`seed_0`, full run) to **44.4 ms** (`e1`, 1,483 songs, 2,500 steps) on the same Stage A times. The new Stage A rule for repeated lines brought `e1` to **40.8 ms**, and training on all songs brought it down to **35.8 ms** (`v3`, all 20,032 songs, paused at step 15,000 of 93,000). For reference, two human timers disagree by **40.2 ms** onset MAE (and roughly **200 ms** on line ends). On 26 validation songs with an independent second human timing (median shift removed), `e1` was closer than the second human on all 26 songs (20.8 vs 33.0 ms); however, those songs are easier than average and human-vs-human error includes both people's noise, so this does not mean "better than human." The test set (`km_test`) has not been scored yet, and the desktop app still defaults to the older `pilot_v2` model (56.6 ms onset MAE on `km_val`).
+**Where quality stands.** Replacing the per-boundary window Stage B model with a joint audio-and-lyrics model cut validation onset MAE from **53.3 ms** (`seed_0`, full run) to **44.4 ms** (`e1`, 1,483 songs, 2,500 steps) on the same Stage A times. The new Stage A rule for repeated lines brought `e1` to **40.8 ms**, and training on all songs brought it down to **35.8 ms** (`v3`, all 20,032 songs, paused at step 15,000 of 93,000). For reference, two human timers disagree by **40.2 ms** onset MAE (and roughly **200 ms** on line ends). On 26 validation songs with an independent second human timing (median shift removed), `e1` was closer than the second human on all 26 songs (20.8 vs 33.0 ms); however, those songs are easier than average and human-vs-human error includes both people's noise, so this does not mean "better than human." **Final test:** on the 300 `km_test` songs, scored once, `v3` at step 15,000 is **47.7 ms** off against **74.4 ms** for the previous default `pilot_v2`. It is now the default (`data/refine/joint_v3/model.pt`, 19.8 MB).
 
 **What made the difference.**
 - Moving from a 1 s local window around each Stage A time to a **joint model** reading 25.6 s of audio together with the lyrics, log-mel, Stage A letter probabilities, and compressed hidden states from the Stage A speech model, with no forced order between lines.
@@ -53,10 +53,31 @@ The pipeline and code live in `README.md`, `proposal.md`, `src/kugiri/align/robu
   - Loss: Gaussian cross-entropy (`sigma = 10 ms`, `reach = 4` frames), weighted `start_loss + 0.3 * end_loss`. Training perturbs Stage A inputs (`line_p = 0.08`, `line_ms = 1500`, `unit_p = 0.3`, `unit_ms = 50`) and randomly drops mel bands, emissions (10%), hidden states (10%), confidence (10%), and tokens (2%).
   - Review marks (`infer.py`): uses the model's own calibrated probability that a start is more than 200 ms off (`p_off`). Comment in `infer.py` notes that on 200 validation songs (`93%` predicted vs `92%` actual), marking lines above `0.1` (`LINE_CHECK`) flags **14%** of lines while catching **77%** of lines with an error over 200 ms (vs Stage A flags: **30%** flagged for **82%** caught).
 - **Stage C:** Rule-based Aegisub `.ass` writer (`src/kugiri/align/write_ass.py`, `src/kugiri/output/`).
-- **Dataset and splits:** Training pool is **20,032 songs (840 h)** (packed in `E:\kugiri\manifest\full_run\pack.log`: `20032/20032 songs packed` at `341x real time`). Off-vocal versions (1,376) are excluded (`proposal.md` §6 Decision 11). `km_val` has 200 frozen songs (~57,800 syllables); `km_test` has 300 frozen songs and has **not** been scored. No train/val/test overlap, and no held-out song has a related version in training.
+- **Dataset and splits:** Training pool is **20,032 songs (840 h)** (packed in `E:\kugiri\manifest\full_run\pack.log`: `20032/20032 songs packed` at `341x real time`). Off-vocal versions (1,376) are excluded (`proposal.md` §6 Decision 11). `km_val` has 200 frozen songs (~57,800 syllables); `km_test` has 300 frozen songs, scored once on 22 Dec with the final model. No train/val/test overlap, and no held-out song has a related version in training.
 - **Earlier metadata / window-model pool:** `E:\kugiri\manifest\full_run\meta.log` processed `21,423/21,523` songs (13,996,196 boundaries, 1,095.8 s). `E:\kugiri\manifest\full_run\train_seed_0.log` excluded 1,490 songs from that 21,423 pool, leaving **19,933** training songs for the older 0.99 M-parameter window model (`-480/+480 ms`, 193 bins, no gap hint). See **To check**.
 
 ---
+
+## Final Test (`km_test`, 300 songs, 82,200 syllables)
+
+Scored once, after all choices were made on `km_val` (`E:\kugiri\analysis\final_test.log`, `human_test.log`).
+
+| Chain | Onset MAE (ms) | Capped at 500 ms | Median | Within 50 / 100 / 200 ms | > 500 ms | Line-end MAE (ms) |
+|---|---:|---:|---:|---|---:|---:|
+| Stage A, old rule | 84.4 | 54.2 | 28.0 | 70.7 / 88.1 / 95.3% | 2.01% | 185.8 |
+| Previous default: old Stage A + `pilot_v2` | 74.4 | 44.7 | 20.1 | 78.5 / 90.7 / 96.2% | 1.91% | 182.7 |
+| Old Stage A + `seed_0` | 70.7 | 41.9 | 18.8 | 79.9 / 91.4 / 96.6% | 1.72% | 175.4 |
+| Stage A, new rule | 79.9 | 53.4 | 28.0 | 70.8 / 88.3 / 95.5% | 1.85% | 180.3 |
+| **New default: new Stage A + `v3`** | **47.7** | **35.4** | **17.4** | **82.4 / 92.9 / 97.8%** | **0.76%** | **153.0** |
+
+- Against the previous default: -26.7 ms (95% range -41.6 to -14.7), better on 88% of the songs.
+- The median song is 25.6 ms off (before: 31.6); 18% of the songs are over 60 ms (before: 23%).
+- These songs are harder than `km_val` (35.8 ms) for every model, so the two figures should not be mixed.
+- 36 of the songs were also timed by a second person. With each song's constant shift removed, `v3` is 26.4 ms from the
+  first timer and the second person 43.7; `v3` is closer on 89% of these songs. As above, this is not "better than human".
+- 9.1% of the lines are marked `CHECK`. They include 64% of the lines with a start more than 200 ms off; 3.0% of the
+  unmarked lines still have one.
+- Three test songs run through `time_song` from audio and plain lyrics took 4-11 s each and gave 16, 28 and 47 ms.
 
 ## Validation Results (`km_val`, 200 songs, ~57,800 syllables)
 
@@ -68,7 +89,7 @@ All figures below are on the frozen 200-song `km_val` set unless noted otherwise
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
 | Stage A (old) | Before duplicate-line tree model | 66.8 | — | — | — | — | — | — | — | — | — | — | measured 21–22 Dec; commit `e8a6f9c` |
 | Stage A v2 | After duplicate-line tree model | 62.7 | — | 26.0 | 0.727 | 0.891 | 0.965 | 827 (1.43%*) | 439 (0.76%*) | — | 150.2 | 168.4** | `val_a3.log`; measured 21–22 Dec |
-| Old Stage B `pilot_v2` | Window model, current app default, on the old Stage A times | 56.6 | — | — | — | — | — | — | — | — | — | — | measured 21–22 Dec |
+| Old Stage B `pilot_v2` | Window model, app default until 22 Dec, on the old Stage A times | 56.6 | — | — | — | — | — | — | — | — | — | — | measured 21–22 Dec |
 | Old Stage B `seed_0` | Window model, full run, on the old Stage A times | 53.3 | — | — | — | — | — | — | — | — | — | — | measured 21–22 Dec; commit `7ef12f7` |
 | Joint `e1`, new Stage A | 1,483 songs, 2,500 steps | 40.8 | 33.9 | 16.5 | 0.824 | 0.931 | 0.982 | 0.68% | 0.36% | 35.5 | 139.4 | — | measured 21–22 Dec; `break_e1_line.txt`; commit `7ef12f7` |
 | Joint `e1`, old Stage A | Same weights, scored on the Stage A times before the repeated-line rule | 44.4 | 34.2 | 16.5 | 0.824 | 0.930 | 0.982 | 0.76% | 0.42% | 39.0 | 144.8 | 104.4 | `joint_e1_ssl.log` |
@@ -231,7 +252,7 @@ Reading each line off inside a single chunk (`LINE_MARGIN = 100` frames = 1 s on
   - On 22 Dec, the PC slept from **02:05 to 06:48** (4 h 43 min lost) because no process held it awake between two jobs. Fixed with `python -m kugiri.keepawake --pid` (commit `b5acf8d`).
   - A restarted run re-read the same training songs until the shard-reader seed was tied to the step (`seed = a.seed + step`, commit `0811118`).
 - **Hidden-state extraction / packing:** `E:\kugiri\manifest\full_run\pack.log` completed `20,032/20,032` songs at **341x real time**. `E:\kugiri\manifest\full_run\ssl_sub.log` shows **248x real time** at 1,706/2,725 songs (no final line).
-- **Desktop app:** A fresh-install test as a new user succeeded (17 lines, 1 marked `CHECK`, 13 min while competing with another GPU job). The app still uses `pilot_v2` by default.
+- **Desktop app:** A fresh-install test as a new user succeeded (17 lines, 1 marked `CHECK`, 13 min while competing with another GPU job). The default was `pilot_v2` then; it is `joint_v3` since 22 Dec.
 
 ---
 
@@ -268,6 +289,11 @@ and once with the "Find" bundle. `km_val` only, changes against `v3` at step 15,
 The model gets surer of the right times, but the times themselves do not get closer. A long run with the same data and
 features is therefore not expected to gain much.
 
+### Averaging models (no training, `ens.py`)
+
+Averaging three small models gives 38.6 ms on `km_val` against 38.8 for the baseline. Averaging `v3` with its cooled-down
+"Find" version gives 35.8 ms, the same as `v3` alone, at twice the computing time.
+
 ### The typical song
 
 The average is driven by few songs: about one song in five is over 60 ms and those hold about half of the error. The
@@ -299,8 +325,7 @@ it. Always choosing the best place would bring the baseline from 46.6 to about 3
 
 - Publish location for the exported joint model (~21 MB).
 - Code licence (currently `TBD` in `README.md`; model weights planned as CC BY-NC-SA 4.0).
-- Final scoring on `km_test` (300 frozen songs, still untouched).
-- Whether to resume `v3` from `last_15000.pt` (planned 93,000 steps) or wait for the small tests started on 22 Dec around 08:30.
+- Closed on 22 Dec: `v3` is final as paused at step 15,000. `last_15000.pt` is kept, so the run could still go on.
 
 ---
 

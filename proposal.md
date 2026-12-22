@@ -203,6 +203,12 @@ condition and the KM kana/kanji karas.
     MAE 94.5 ms, line-end MAE 199 ms. Against Stage B v0 the only onset gain clear of noise at 50/100 ms is
     hit@100 (+1.2 pp, CI +0.1 to +2.7). The remaining large errors are misplaced lines, a Stage A problem.
 
+**2026-12-22**
+17. **Stage B v3 is the default.** One model reads 25.6 s of audio together with the lyrics (`src/kugiri/joint/`),
+    trained on 20,032 songs and stopped at step 15,000 of 93,000: further short runs made it surer but not closer.
+    Scored once on the 300 frozen test songs: onset MAE 47.7 ms against 74.4 ms for the previous default (95% CI of the
+    change -41.6 to -14.7), hit@50/100/200 82.4 / 92.9 / 97.8%, line-end MAE 153 ms. Details: `docs/findings.md`.
+
 ## 7. Compute budget
 
 | GPU (Colab, approx. 2026) | CU/h | hours / 200 CU |
