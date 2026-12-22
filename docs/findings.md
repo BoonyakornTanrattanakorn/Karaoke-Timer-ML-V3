@@ -237,7 +237,46 @@ Reading each line off inside a single chunk (`LINE_MARGIN = 100` frames = 1 s on
 
 ## Small tests of new ideas
 
-Results to be added.
+Each idea gets one short training run (3,000 steps of 16 clips, about 11 minutes) from scratch, changed in one point
+against the same baseline. Scored on 456 songs kept out of these runs: `km_val` (200) and 256 songs from the training
+set (`dev`), 143,045 syllables. The range is a 95% bootstrap over songs. `nll` is the cross-entropy at the hand times:
+it moves less by chance than the MAE. The baseline scores 38.8 ms on `km_val` alone; the `dev` songs are harder.
+
+| Idea | nll change | Onset MAE (ms) | MAE change | Verdict |
+|---|---:|---:|---:|---|
+| Baseline | 2.6791 | 46.6 | | |
+| Practise torn and squashed lines (15% of lines) | +0.003 (0 to +0.006) | 46.5 | -0.1 (-0.9 to +0.8) | no gain |
+| No dropout | -0.002 (-0.005 to 0) | 47.1 | +0.5 (-0.4 to +1.4) | no gain |
+| Half of the text-to-audio heads without positions | 0.000 (-0.003 to +0.003) | 46.9 | +0.3 (-0.3 to +1.0) | no gain |
+| "Sharp" bundle: Muon, CRPS term, per-clip offset removed from the targets, line-end weight 0.6 | +0.033 (+0.023 to +0.044) | 47.3 | +0.7 (-0.7 to +2.1) | worse |
+
+For scale: `v3` at step 15,000, the same model trained five times longer, has -0.033 nll and -4.7 ms on these songs (it
+was trained on the `dev` ones, which flatters it). On `km_val` alone it is 35.8 against 38.8 ms.
+
+### The typical song
+
+The average is driven by few songs: about one song in five is over 60 ms and those hold about half of the error. The
+median song is 28.8 ms off on `km_val` for the baseline and 26.0 for `v3` at step 15,000. Comparisons now show the
+median song as well as the average.
+
+### Repeated lines (no training, `E:\kugiri\analysis\repeat.py`, `repeat2.py`)
+
+24% of the syllables are in a line that the song repeats word for word. The hand timings of the copies share their
+rhythm to a median of 5 ms (53% within 5 ms), so many are pasted.
+
+- Averaging the copies' rhythm gains at most 0.1-0.2 ms: the model makes the same small error in every copy.
+- For lines placed far off, another copy of the passage often shows the right place. With perfect judgement that is worth
+  4.2 ms of the baseline's 46.6 ms. Believing the copies blindly costs about 3 ms, because sometimes the copy is the wrong one.
+
+### A second look at doubtful lines (no training, `cand2.py`, `judge.py`)
+
+Each doubtful line was tried in up to 18 other places (fixed shifts up to 12 s) and where other copies of the passage put
+it. Always choosing the best place would bring the baseline from 46.6 to about 36.5 ms, but choosing is the hard part:
+
+- Best sound match, rule set on `dev`: fixed shifts make it worse (+4.2 `dev`, +1.5 `km_val`); copies help a little (-0.6, -0.1).
+- A small trained judge (boosted trees, songs never judged by a model that saw them): -0.7 `dev`, -0.3 `km_val`.
+- Running the whole model again on its own answer: worse (+0.7, +0.5).
+- 20 of the 456 songs hold two thirds of the possible gain, mostly shouts ("WOW OH") and two singers at once.
 
 ---
 
@@ -262,7 +301,8 @@ Checked on `km_val` and on 256 other songs (`dev`). `v3` was trained on the `dev
 | Lines moved as one piece / broken up (share of the error) | 4.0% / 17.3% | 3.7% / 42.9% |
 
 The big mistakes come from Stage A, and most are lines of which only a part was dragged away or squashed. Training
-only practises whole lines moved and single syllables shaken, never torn lines. The small tests start from this.
+only practises whole lines moved and single syllables shaken, never torn lines. Practising torn lines did not help
+in a small test, though (see "Small tests of new ideas").
 
 ## Notes and open checks
 
