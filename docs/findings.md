@@ -323,8 +323,7 @@ it. Always choosing the best place would bring the baseline from 46.6 to about 3
 
 ## Open Decisions
 
-- Publish location for the exported joint model (~21 MB).
-- Code licence (currently `TBD` in `README.md`; model weights planned as CC BY-NC-SA 4.0).
+- Closed on 22 Dec: the code is MIT, the model weights CC BY-NC-SA 4.0. The upload to Hugging Face is still to be done.
 - Closed on 22 Dec: `v3` is final as paused at step 15,000. `last_15000.pt` is kept, so the run could still go on.
 
 ---

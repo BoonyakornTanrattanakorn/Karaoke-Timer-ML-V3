@@ -124,5 +124,5 @@ uv run python scripts/mora_survey.py
 
 ## Licence
 
-Code: TBD. Model weights (later): CC BY-NC-SA 4.0. The Karaoke Mugen database is ODbL and its
+Code: MIT ([LICENSE](LICENSE)). Model weights: CC BY-NC-SA 4.0. The Karaoke Mugen database is ODbL and its
 lyrics/timing CC BY-SA 4.0; media and raw karas are never redistributed.
