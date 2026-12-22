@@ -7,7 +7,7 @@
 words are kept whole as English). Blank lines are ignored. The lyrics are split to KM-style syllables
 (:mod:`kugiri.output.syllabify`), the audio is decoded with ffmpeg, Stage A (NextFire, robust mode: no
 reference times exist here) times every syllable, Stage B (``--refine-model``, default
-``data/refine/joint_v3/model.pt``) moves the boundaries, and :mod:`kugiri.output.ass_writer` writes the file.
+``data/refine/joint_v3_avg/model.pt``) moves the boundaries, and :mod:`kugiri.output.ass_writer` writes the file.
 
 Lines that Stage A flags as probably wrong get ``CHECK p=0.xx`` in the Actor column (p = estimated chance that
 some onset is > 200 ms off, see :mod:`kugiri.align.flags`). On the 25 pilot test songs this marks 21% of the
@@ -41,7 +41,7 @@ from kugiri.output.ass_writer import (DEFAULT_LINE_STYLE, KM_OFF, LINE_KINDS, Ou
                                       add_prop_arguments, km_lines, props_from_args, write_ass)
 from kugiri.types import Line, Syllable
 
-DEFAULT_REFINE_MODEL = DATA_DIR / "refine" / "joint_v3" / "model.pt"
+DEFAULT_REFINE_MODEL = DATA_DIR / "refine" / "joint_v3_avg" / "model.pt"
 DEFAULT_CHECK_CONF = 0.45  # used only when the aligner gives no line flags
 
 

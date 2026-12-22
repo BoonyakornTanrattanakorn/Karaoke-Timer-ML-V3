@@ -23,10 +23,10 @@
     "license": "GPL-3.0-or-later (gyan.dev 'essentials' build, https://www.gyan.dev/ffmpeg/builds/)"
   },
   "refiner": {
-    "name": "joint_v3",
-    "local_dir": "refine/joint_v3",
+    "name": "joint_v3_avg",
+    "local_dir": "refine/joint_v3_avg",
     "files": [
-      {"name": "model.pt", "required": true, "url": "https://huggingface.co/boonyakorn-tan/kugiri/resolve/6250c4609d39ca2a157b712463a70c67caff23db/model.pt", "sha256": "fa667ab90d2c425d8d9071783b1f6580909f637fd4c8be14c4308c7453144a8e", "size": 20770655}
+      {"name": "model.pt", "required": true, "url": "https://huggingface.co/boonyakorn-tan/kugiri/resolve/bb8ea73806156bbd2f8c6ba6ba6f8c997cd7837e/model.pt", "sha256": "cfb169ab1c245acdf6903513e84e36152cb630e527d5be363389ad5a01920528", "size": 20770655}
     ]
   }
 }

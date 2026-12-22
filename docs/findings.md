@@ -4,7 +4,7 @@
 
 Kugiri times Japanese karaoke lyrics in three stages: **Stage A** (global aligner at 20 ms resolution) places every syllable, **Stage B** (boundary model) refines start and end times, and **Stage C** writes the Aegisub `.ass` file. Training uses 20,032 songs (840 h) from Karaoke Mugen with no song or related-version overlap across train, validation (`km_val`, 200 frozen songs, about 57,800 syllables), and test (`km_test`, 300 frozen songs, scored once at the end).
 
-**Where quality stands.** Replacing the per-boundary window Stage B model with a joint audio-and-lyrics model cut validation onset MAE from **53.3 ms** (`seed_0`, full run) to **44.4 ms** (`e1`, 1,483 songs, 2,500 steps) on the same Stage A times. The new Stage A rule for repeated lines brought `e1` to **40.8 ms**, and training on all songs brought it down to **35.8 ms** (`v3`, all 20,032 songs, step 15,000; training on to step 93,000 did not clearly improve it, averaging the weights of three checkpoints gives **34.7 ms**). For reference, two human timers disagree by **40.2 ms** onset MAE (and roughly **200 ms** on line ends). On 26 validation songs with an independent second human timing (median shift removed), `e1` was closer than the second human on all 26 songs (20.8 vs 33.0 ms); however, those songs are easier than average and human-vs-human error includes both people's noise, so this does not mean "better than human." **Final test:** on the 300 `km_test` songs, scored once, `v3` at step 15,000 is **47.7 ms** off against **74.4 ms** for the previous default `pilot_v2`. It is now the default (`data/refine/joint_v3/model.pt`, 19.8 MB).
+**Where quality stands.** Replacing the per-boundary window Stage B model with a joint audio-and-lyrics model cut validation onset MAE from **53.3 ms** (`seed_0`, full run) to **44.4 ms** (`e1`, 1,483 songs, 2,500 steps) on the same Stage A times. The new Stage A rule for repeated lines brought `e1` to **40.8 ms**, and training on all songs brought it down to **35.8 ms** (`v3`, all 20,032 songs, step 15,000; training on to step 93,000 did not clearly improve it, averaging the weights of three checkpoints gives **34.7 ms**). For reference, two human timers disagree by **40.2 ms** onset MAE (and roughly **200 ms** on line ends). On 26 validation songs with an independent second human timing (median shift removed), `e1` was closer than the second human on all 26 songs (20.8 vs 33.0 ms); however, those songs are easier than average and human-vs-human error includes both people's noise, so this does not mean "better than human." **Final test:** on the 300 `km_test` songs, scored once, `v3` at step 15,000 is **47.7 ms** off against **74.4 ms** for the previous default `pilot_v2`. It was the default until the average of three checkpoints replaced it on 22 Dec (`data/refine/joint_v3_avg/model.pt`, 19.8 MB). The average was not scored on `km_test`.
 
 **What made the difference.**
 - Moving from a 1 s local window around each Stage A time to a **joint model** reading 25.6 s of audio together with the lyrics, log-mel, Stage A letter probabilities, and compressed hidden states from the Stage A speech model, with no forced order between lines.
@@ -253,7 +253,7 @@ Reading each line off inside a single chunk (`LINE_MARGIN = 100` frames = 1 s on
   - On 22 Dec, the PC slept from **02:05 to 06:48** (4 h 43 min lost) because no process held it awake between two jobs. Fixed with `python -m kugiri.keepawake --pid` (commit `b5acf8d`).
   - A restarted run re-read the same training songs until the shard-reader seed was tied to the step (`seed = a.seed + step`, commit `0811118`).
 - **Hidden-state extraction / packing:** `E:\kugiri\manifest\full_run\pack.log` completed `20,032/20,032` songs at **341x real time**. `E:\kugiri\manifest\full_run\ssl_sub.log` shows **248x real time** at 1,706/2,725 songs (no final line).
-- **Desktop app:** A fresh-install test as a new user succeeded (17 lines, 1 marked `CHECK`, 13 min while competing with another GPU job). The default was `pilot_v2` then; it is `joint_v3` since 22 Dec.
+- **Desktop app:** A fresh-install test as a new user succeeded (17 lines, 1 marked `CHECK`, 13 min while competing with another GPU job). The default was `pilot_v2` then; `joint_v3` followed, and `joint_v3_avg` since the evening of 22 Dec.
 
 ---
 
@@ -407,8 +407,8 @@ were over 500 ms off on average, with a hint about 200 or 500 ms off (standard d
 ## Open Decisions
 
 - Closed on 22 Dec: the code is MIT, the model weights CC BY-NC-SA 4.0. They are published at `boonyakorn-tan/kugiri` on Hugging Face.
-- Open: replace the app's model (step 15,000) with the average of three checkpoints? It is about 3% better on songs it has
-  never seen, at the same size and speed (see "Averaging the weights of three checkpoints"). The file is ready.
+- Closed on 22 Dec: the app uses the average of three checkpoints. It is about 3% better on songs it has never seen, at the
+  same size and speed (see "Averaging the weights of three checkpoints").
 - Open: add a second try with separated vocals for doubtful songs to the app? It cuts the big mistakes but needs another large
   download (see "Separated vocals for doubtful songs").
 
@@ -456,7 +456,7 @@ Song by song against step 15,000 (`listen/vs.py`, `vs_best.py`; 95% range from r
 - Step 35,000 looks slightly better, but it was picked as the best of 16 later checkpoints on these same songs, so its
   figures and ranges are too favourable. On other songs (next section) it is not better than step 15,000.
 - More steps with the same model and data are not worth another run. Most of the big mistakes come from Stage A (next section).
-- Files: `model.pt` (step 93,000) and `model_best.pt` (step 35,000). Neither is in the app or on Hugging Face.
+- Files: `model.pt` (step 93,000) and `model_best.pt` (step 35,000). Both are part of the average the app uses.
 
 ### Averaging the weights of three checkpoints: a small, confirmed gain
 
@@ -489,8 +489,8 @@ was fixed before looking (`listen/fresh.py`, `fresh_cmp.py`):
 - On the same songs step 35,000 alone gains almost nothing (capped -0.2, -0.6 to +0.3) and step 93,000 alone a little
   (-0.6, -1.1 to -0.0). The average beats both.
 - Adding older test models to the average gave nothing more.
-- Files: `E:\kugiri\refine\joint\v3_avg\model.pt`, and `data/refine/joint_v3_avg/model.pt` in the app's format. Neither is in the
-  app or on Hugging Face yet.
+- Files: `E:\kugiri\refine\joint\v3_avg\model.pt`, and `data/refine/joint_v3_avg/model.pt` in the app's format. This is the
+  app's model since 22 Dec (Hugging Face revision `bb8ea738`).
 
 ### Separated vocals for doubtful songs: helps, not in the app
 
