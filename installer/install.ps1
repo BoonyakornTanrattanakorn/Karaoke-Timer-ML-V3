@@ -4,7 +4,7 @@
 & {
     $ErrorActionPreference = 'Stop'
     $ProgressPreference = 'SilentlyContinue'   # the progress bar makes Windows PowerShell download very slowly
-    $version = '0.1.0'
+    $version = '0.2.0'
     $url = "https://github.com/BoonyakornTanrattanakorn/Karaoke-Timer-ML-V3/archive/refs/tags/v$version.zip"
     $kugiriHome = if ($env:KUGIRI_APP_HOME) { $env:KUGIRI_APP_HOME } else { Join-Path $env:LOCALAPPDATA 'Kugiri' }
     $app = Join-Path $kugiriHome 'app'

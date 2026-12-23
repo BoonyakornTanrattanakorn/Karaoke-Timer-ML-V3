@@ -1,6 +1,6 @@
 [project]
 name = "kugiri"
-version = "0.1.0"
+version = "0.2.0"
 description = "Coarse-to-fine mora alignment for Japanese karaoke"
 requires-python = ">=3.11,<3.12"
 license = "MIT"
