@@ -5,8 +5,8 @@ from pathlib import Path
 
 import pytest
 
-from kugiri.config import KMBASE_DIR, LANG_JPN
-from kugiri.data.kmbase import build_catalogue, iter_karas, load_kara, load_tags, summarize, tag_label, write_catalogue
+from uika.config import KMBASE_DIR, LANG_JPN
+from uika.data.kmbase import build_catalogue, iter_karas, load_kara, load_tags, summarize, tag_label, write_catalogue
 
 JA_TID = LANG_JPN
 EN_TID = "11111111-aaaa-bbbb-cccc-000000000001"

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from collections import Counter
 
-from kugiri.data.splits import (
+from uika.data.splits import (
     assign_splits,
     build_groups,
     group_stats,

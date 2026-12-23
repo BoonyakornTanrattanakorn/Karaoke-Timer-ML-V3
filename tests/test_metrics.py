@@ -3,7 +3,7 @@ import math
 import numpy as np
 import pytest
 
-from kugiri.eval.metrics import (
+from uika.eval.metrics import (
     TimedUnit,
     aggregate,
     compare_to_human,
@@ -12,7 +12,7 @@ from kugiri.eval.metrics import (
     score_song,
     units_from_lines,
 )
-from kugiri.types import Line, Syllable
+from uika.types import Line, Syllable
 
 
 def make_ref() -> list[TimedUnit]:

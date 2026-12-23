@@ -3,7 +3,7 @@ import sqlite3
 import time
 from datetime import datetime, timezone
 
-from kugiri.progress import Job, Speed, download_job, log_jobs, main, render
+from uika.progress import Job, Speed, download_job, log_jobs, main, render
 
 
 def test_stage_a_sums_shards_and_counts_problems(tmp_path):

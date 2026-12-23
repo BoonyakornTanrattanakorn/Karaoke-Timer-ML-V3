@@ -1,4 +1,4 @@
-"""Make the small model files the app can read (format: ``kugiri.packed``).
+"""Make the small model files the app can read (format: ``uika.packed``).
 
     uv run python scripts/pack_models.py aligner --out OUT_DIR     # 1,262 MB -> 329 MB
     uv run python scripts/pack_models.py aligner --out OUT_DIR --bits 4 --songs songs.txt     # -> 197 MB
@@ -24,7 +24,7 @@ from pathlib import Path
 import torch
 from torch import Tensor, nn
 
-from kugiri.packed import best_scale, save_packed
+from uika.packed import best_scale, save_packed
 
 GROUP = 32  # neighbouring weights that share a scale, in 4 bits
 
@@ -88,7 +88,7 @@ def pack_aligner(out: Path, bits: int, songs: Path | None) -> None:
     from huggingface_hub import snapshot_download
     from transformers import Wav2Vec2ForCTC
 
-    from kugiri.align.nextfire import MODEL_ID
+    from uika.align.nextfire import MODEL_ID
 
     state = {k: v.detach().cpu() for k, v in Wav2Vec2ForCTC.from_pretrained(MODEL_ID).state_dict().items()}
     big = {n for n, w in state.items() if w.ndim == 2 and "encoder.layers" in n}
@@ -105,8 +105,8 @@ def calibrate(state: dict[str, Tensor], songs: Path, seconds: int = 60) -> dict[
     """Rounds the big matrices in ``state`` to 4 bits, in place -> their scales."""
     from transformers import Wav2Vec2ForCTC
 
-    from kugiri.align.nextfire import MODEL_ID, load_audio_16k
-    from kugiri.config import AUDIO_DIR
+    from uika.align.nextfire import MODEL_ID, load_audio_16k
+    from uika.config import AUDIO_DIR
 
     model = Wav2Vec2ForCTC.from_pretrained(MODEL_ID, dtype=torch.float16, attn_implementation="sdpa").eval().cuda()
     mats = {n: m for n, m in model.named_modules() if isinstance(m, nn.Linear) and "encoder.layers" in n}
@@ -160,7 +160,7 @@ def main(argv: list[str] | None = None) -> int:
     elif a.what == "vocals":
         pack_vocals(a.src, a.out)
     else:
-        from kugiri.joint.infer import save_small
+        from uika.joint.infer import save_small
 
         save_small(torch.load(a.src, map_location="cpu", weights_only=True), a.out)
     f = a.out / "model.safetensors" if a.out.is_dir() else a.out

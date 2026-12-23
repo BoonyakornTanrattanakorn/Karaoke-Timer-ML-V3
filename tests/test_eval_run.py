@@ -1,4 +1,4 @@
-"""Tests for kugiri.eval.run with a fake aligner and a synthetic KM base (no model, no data dir)."""
+"""Tests for uika.eval.run with a fake aligner and a synthetic KM base (no model, no data dir)."""
 
 import json
 
@@ -7,9 +7,9 @@ import pyarrow.parquet as pq
 import pytest
 import soundfile as sf
 
-from kugiri.align.common import AlignResult, SylHyp, load_result
-from kugiri.data.ass import parse_ass
-from kugiri.eval import run as R
+from uika.align.common import AlignResult, SylHyp, load_result
+from uika.data.ass import parse_ass
+from uika.eval import run as R
 
 ASS = """[Script Info]
 ScriptType: v4.00+
@@ -150,7 +150,7 @@ def test_failed_alignment_is_not_cached_and_cuda_failure_stops(tmp_path):
 def test_parse_shard():
     import argparse
 
-    from kugiri.eval.run import parse_shard
+    from uika.eval.run import parse_shard
 
     assert parse_shard("0/3") == (0, 3)
     for bad in ("3/3", "-1/2", "1", "a/b", "0/0"):

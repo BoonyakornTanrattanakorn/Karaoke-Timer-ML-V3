@@ -1,4 +1,4 @@
-"""``python -m kugiri.app --song ... --lyrics ... --out ...`` without a window: argument handling, setup, exit codes."""
+"""``python -m uika.app --song ... --lyrics ... --out ...`` without a window: argument handling, setup, exit codes."""
 
 import sys
 import types
@@ -7,10 +7,10 @@ from pathlib import Path
 import pytest
 from apphelp import make_manifest
 
-from kugiri.app import headless as H
-from kugiri.app import provision as PV
-from kugiri.app import worker as W
-from kugiri.app.__main__ import main as app_main
+from uika.app import headless as H
+from uika.app import provision as PV
+from uika.app import worker as W
+from uika.app.__main__ import main as app_main
 
 
 @pytest.fixture
@@ -24,16 +24,16 @@ def ready(monkeypatch, tmp_path):
     d.mkdir(parents=True)
     for n, b in aligner.items():
         (d / n).write_bytes(b)
-    monkeypatch.setattr("kugiri.app.ffmpeg.EXE_NAME", "ffmpeg.exe")
-    monkeypatch.setattr("kugiri.app.ffmpeg.bundled_ffmpeg", lambda: None)
+    monkeypatch.setattr("uika.app.ffmpeg.EXE_NAME", "ffmpeg.exe")
+    monkeypatch.setattr("uika.app.ffmpeg.bundled_ffmpeg", lambda: None)
     exe = home / "tools" / "ffmpeg" / "1.0" / "ffmpeg.exe"
     exe.parent.mkdir(parents=True)
     exe.write_bytes(b"x")
-    monkeypatch.setenv("KUGIRI_APP_HOME", str(home))
-    monkeypatch.delenv("KUGIRI_REFINER", raising=False)
+    monkeypatch.setenv("UIKA_APP_HOME", str(home))
+    monkeypatch.delenv("UIKA_REFINER", raising=False)
     monkeypatch.setattr(H, "load_manifest", lambda: m)
-    monkeypatch.setattr("kugiri.app.ffmpeg.shutil.which", lambda n: None)
-    monkeypatch.setattr("kugiri.config.DATA_DIR", tmp_path / "nodata")
+    monkeypatch.setattr("uika.app.ffmpeg.shutil.which", lambda n: None)
+    monkeypatch.setattr("uika.config.DATA_DIR", tmp_path / "nodata")
     calls = []
 
     class FakeEngine:
@@ -91,7 +91,7 @@ def test_explicit_refiner_option_is_used(ready):
 def test_try_harder_comes_from_the_option_or_the_settings(ready, monkeypatch):
     from dataclasses import replace
 
-    from kugiri.app import store
+    from uika.app import store
 
     voc = b"voc"
     m = replace(ready.m, vocals=make_manifest("http://127.0.0.1:1", {}, vocals=voc).vocals)
@@ -100,10 +100,10 @@ def test_try_harder_comes_from_the_option_or_the_settings(ready, monkeypatch):
     p.parent.mkdir(parents=True)
     p.write_bytes(voc)
     run = ["--song", str(ready.song), "--lyrics", str(ready.lyr), "--out", str(ready.out), "--overwrite"]
-    monkeypatch.setattr("kugiri.app.gpu.fast_gpu", lambda: True)
+    monkeypatch.setattr("uika.app.gpu.fast_gpu", lambda: True)
     for flags in ([], ["--device", "cpu"], ["--no-try-harder"]):
         assert H.main(run + flags) == 0
-    monkeypatch.setattr("kugiri.app.gpu.fast_gpu", lambda: False)
+    monkeypatch.setattr("uika.app.gpu.fast_gpu", lambda: False)
     for flags in ([], ["--try-harder"]):
         assert H.main(run + flags) == 0
     store.save_settings(store.Settings(harder="on"), ready.home)
@@ -113,7 +113,7 @@ def test_try_harder_comes_from_the_option_or_the_settings(ready, monkeypatch):
 
 
 def test_engine_errors_give_exit_code_1_and_a_message(ready, monkeypatch, capsys):
-    from kugiri.app.errors import UserError
+    from uika.app.errors import UserError
 
     class Bad:
         def run(self, job, *, post, cancel):
@@ -146,7 +146,7 @@ def test_setup_runs_first_when_things_are_missing(ready, monkeypatch, capsys):
 def test_failed_setup_is_exit_code_2(ready, monkeypatch, capsys):
     import shutil
 
-    from kugiri.app.errors import UserError
+    from uika.app.errors import UserError
 
     shutil.rmtree(ready.home / "tools")
     monkeypatch.setattr(PV, "run_setup", lambda *a, **k: PV.SetupResult({"ffmpeg": UserError("no internet", "network")}))
@@ -156,8 +156,8 @@ def test_failed_setup_is_exit_code_2(ready, monkeypatch, capsys):
 
 def test_dispatch_between_window_and_headless(monkeypatch):
     got = {}
-    monkeypatch.setattr("kugiri.app.headless.main", lambda a: got.setdefault("headless", a) and 0)
-    import kugiri.app.gui as gui
+    monkeypatch.setattr("uika.app.headless.main", lambda a: got.setdefault("headless", a) and 0)
+    import uika.app.gui as gui
 
     monkeypatch.setattr(gui, "run_gui", lambda: got.setdefault("gui", True) and 0)
     app_main(["--song", "a", "--lyrics", "b", "--out", "c"])
@@ -166,7 +166,7 @@ def test_dispatch_between_window_and_headless(monkeypatch):
 
 
 def test_default_output_path_is_next_to_the_song():
-    from kugiri.app.gui import default_output
+    from uika.app.gui import default_output
 
     assert default_output(Path("C:/music/My Song.flac")) == Path("C:/music/My Song.ass")
 
@@ -213,7 +213,7 @@ def test_verbose_shows_the_details_and_plain_runs_do_not(ready, monkeypatch, cap
     ([], True, False), (["--accept-suggestions"], True, True), (["--no-km-rules", "--accept-suggestions"], False, False),
 ])
 def test_guidelines_and_suggestions(ready, monkeypatch, capsys, flags, applied, accepted):
-    from kugiri.app.lyrics import Suggestion
+    from uika.app.lyrics import Suggestion
 
     seen = []
 

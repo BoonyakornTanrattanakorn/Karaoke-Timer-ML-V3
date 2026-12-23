@@ -4,8 +4,8 @@ from pathlib import Path
 
 import pytest
 
-from kugiri.config import KMBASE_DIR
-from kugiri.data.ass import decode_ass, parse_ass, parse_ass_text, parse_time
+from uika.config import KMBASE_DIR
+from uika.data.ass import decode_ass, parse_ass, parse_ass_text, parse_time
 
 HEADER = """\ufeff[Script Info]
 Title: test

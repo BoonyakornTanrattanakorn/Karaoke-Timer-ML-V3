@@ -1,4 +1,4 @@
-"""Tests for kugiri.data.mp4audio (audio-track-only MP4 fetch). Needs ffmpeg for the MP4 fixtures."""
+"""Tests for uika.data.mp4audio (audio-track-only MP4 fetch). Needs ffmpeg for the MP4 fixtures."""
 
 from __future__ import annotations
 
@@ -10,8 +10,8 @@ from pathlib import Path
 import pytest
 from requests.structures import CaseInsensitiveDict
 
-from kugiri.data import fetch as F
-from kugiri.data import mp4audio as M
+from uika.data import fetch as F
+from uika.data import mp4audio as M
 
 HAVE_FFMPEG = shutil.which("ffmpeg") is not None
 needs_ffmpeg = pytest.mark.skipif(not HAVE_FFMPEG, reason="ffmpeg not on PATH")

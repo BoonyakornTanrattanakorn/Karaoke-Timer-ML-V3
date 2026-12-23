@@ -1,8 +1,8 @@
-# Kugiri Project Findings (through 23 Dec 2026)
+# Uika Project Findings (through 23 Dec 2026)
 
 ## Summary
 
-Kugiri times Japanese karaoke lyrics in three stages: **Stage A** (global aligner at 20 ms resolution) places every syllable, **Stage B** (boundary model) refines start and end times, and **Stage C** writes the Aegisub `.ass` file. Training uses 20,032 songs (840 h) from Karaoke Mugen with no song or related-version overlap across train, validation (`km_val`, 200 frozen songs, about 57,800 syllables), and test (`km_test`, 300 frozen songs, scored once at the end).
+Uika times Japanese karaoke lyrics in three stages: **Stage A** (global aligner at 20 ms resolution) places every syllable, **Stage B** (boundary model) refines start and end times, and **Stage C** writes the Aegisub `.ass` file. Training uses 20,032 songs (840 h) from Karaoke Mugen with no song or related-version overlap across train, validation (`km_val`, 200 frozen songs, about 57,800 syllables), and test (`km_test`, 300 frozen songs, scored once at the end).
 
 **Where quality stands.** Replacing the per-boundary window Stage B model with a joint audio-and-lyrics model cut validation onset MAE from **53.3 ms** (`seed_0`, full run) to **44.4 ms** (`e1`, 1,483 songs, 2,500 steps) on the same Stage A times. The new Stage A rule for repeated lines brought `e1` to **40.8 ms**, and training on all songs brought it down to **35.8 ms** (`v3`, all 20,032 songs, step 15,000; training on to step 93,000 did not clearly improve it, averaging the weights of three checkpoints gives **34.7 ms**). For reference, two human timers disagree by **40.2 ms** onset MAE (and roughly **200 ms** on line ends). On 26 validation songs with an independent second human timing (median shift removed), `e1` was closer than the second human on all 26 songs (20.8 vs 33.0 ms); however, those songs are easier than average and human-vs-human error includes both people's noise, so this does not mean "better than human." **Final test:** on the 300 `km_test` songs, scored once, `v3` at step 15,000 is **47.7 ms** off against **74.4 ms** for the previous default `pilot_v2`. It was the default until the average of three checkpoints replaced it on 22 Dec (`data/refine/joint_v3_avg/model.pt`, 19.8 MB). The average was not scored on `km_test`.
 
@@ -39,21 +39,21 @@ Kugiri times Japanese karaoke lyrics in three stages: **Stage A** (global aligne
 
 ## System Overview and Data
 
-The pipeline and code live in `README.md`, `proposal.md`, `src/kugiri/align/robust.py`, and `src/kugiri/joint/*.py`.
+The pipeline and code live in `README.md`, `proposal.md`, `src/uika/align/robust.py`, and `src/uika/joint/*.py`.
 
-- **Stage A (global aligner, 20 ms):** Pretrained `NextFire/mms-300m-ForcedAligner-karaoke-ja-Latn` emissions decoded in robust mode (`src/kugiri/align/robust.py`):
+- **Stage A (global aligner, 20 ms):** Pretrained `NextFire/mms-300m-ForcedAligner-karaoke-ja-Latn` emissions decoded in robust mode (`src/uika/align/robust.py`):
   - Extra blank penalty inside lines (`intra_blank_pen = 0.1` nats/frame) keeps lines compact instead of drifting across gaps.
   - Adjacent identical lines are tested as simultaneous (duet/unison) vs repeated using 19 local alignment features and a fitted tree model (`tie_model.json`). From `E:\kugiri\analysis\tie_train.log` (4,000 training songs, 3,583 pairs, 0 errors): tied share 15.2%, older two-number rule wrong on **14.2%** (`0.1421`). Commit `e8a6f9c` reports **6%** wrong in cross-validation with the fitted model.
   - Letterless held-note syllables (`"~"`) are placed halfway to the next sung syllable (`mid_empty`).
   - Per-line confidence scores flag uncertain lines.
-- **Stage B (current joint model, `src/kugiri/joint/`):** 9.3 M weights (`joint_v3_to_15000.log`), trained on **25.6 s chunks** (`CHUNK = 2560` frames at 10 ms) with audio and lyrics processed together (`model.py`, `data.py`):
+- **Stage B (current joint model, `src/uika/joint/`):** 9.3 M weights (`joint_v3_to_15000.log`), trained on **25.6 s chunks** (`CHUNK = 2560` frames at 10 ms) with audio and lyrics processed together (`model.py`, `data.py`):
   - Audio inputs: 10 ms uint8 log-mel (256 dims, two packed 5 ms 128-bin frames), 20 ms uint8 Stage A letter probabilities (29 classes), and 20 ms uint8 compressed Stage A speech-model hidden states (layers 6, 12, 18, 24 reduced to 128 dims each via PCA = 512 dims, `ssl.py`).
   - Text inputs: phonetic mora or English letter token IDs (up to 6 tokens per syllable with slot embeddings) plus 8 Stage A scalar features (duration, gap to previous/next syllable, confidence, flag, line-start, line-end, constant 1).
   - Backbone: 4 bidirectional cross-attention + Conformer-style depthwise conv blocks (`d = 256`, 4 heads, kernel 31, dropout 0.1, RoPE). No order constraint between lines.
   - Output: per-syllable start and end distributions over all chunk frames, combining `<text, audio>` similarity with a learned Laplace peak prior around Stage A's time plus a flat floor.
   - Loss: Gaussian cross-entropy (`sigma = 10 ms`, `reach = 4` frames), weighted `start_loss + 0.3 * end_loss`. Training perturbs Stage A inputs (`line_p = 0.08`, `line_ms = 1500`, `unit_p = 0.3`, `unit_ms = 50`) and randomly drops mel bands, emissions (10%), hidden states (10%), confidence (10%), and tokens (2%).
   - Review marks (`infer.py`): uses the model's own calibrated probability that a start is more than 200 ms off (`p_off`). Comment in `infer.py` notes that on 200 validation songs (`93%` predicted vs `92%` actual), marking lines above `0.1` (`LINE_CHECK`) flags **14%** of lines while catching **77%** of lines with an error over 200 ms (vs Stage A flags: **30%** flagged for **82%** caught).
-- **Stage C:** Rule-based Aegisub `.ass` writer (`src/kugiri/align/write_ass.py`, `src/kugiri/output/`).
+- **Stage C:** Rule-based Aegisub `.ass` writer (`src/uika/align/write_ass.py`, `src/uika/output/`).
 - **Dataset and splits:** Training pool is **20,032 songs (840 h)** (packed in `E:\kugiri\manifest\full_run\pack.log`: `20032/20032 songs packed` at `341x real time`). Off-vocal versions (1,376) are excluded (`proposal.md` §6 Decision 11). `km_val` has 200 frozen songs (~57,800 syllables); `km_test` has 300 frozen songs, scored once on 22 Dec with the final model. No train/val/test overlap, and no held-out song has a related version in training.
 - **Earlier metadata / window-model pool:** `E:\kugiri\manifest\full_run\meta.log` processed `21,423/21,523` songs (13,996,196 boundaries, 1,095.8 s). `E:\kugiri\manifest\full_run\train_seed_0.log` excluded 1,490 songs from that 21,423 pool, leaving **19,933** training songs for the older 0.99 M-parameter window model (`-480/+480 ms`, 193 bins, no gap hint). See **To check**.
 
@@ -217,7 +217,7 @@ Sum of `>500 ms` counts across the six categories is `391` (`391 / 57,811 = 0.68
 
 ### Adopted decoding fix (commit `3bef42a`)
 
-Reading each line off inside a single chunk (`LINE_MARGIN = 100` frames = 1 s on each side when possible, `src/kugiri/joint/data.py`) plus clamping every end so it cannot pass the next start (`src/kugiri/joint/decode.py`, `src/kugiri/joint/train.py`):
+Reading each line off inside a single chunk (`LINE_MARGIN = 100` frames = 1 s on each side when possible, `src/uika/joint/data.py`) plus clamping every end so it cannot pass the next start (`src/uika/joint/decode.py`, `src/uika/joint/train.py`):
 - Cases of an end after the next start: **156 → 0**.
 - Inner-end MAE: **99.8 → 97.2 ms**.
 - Onset MAE: unchanged.
@@ -246,11 +246,11 @@ Reading each line off inside a single chunk (`LINE_MARGIN = 100` frames = 1 s on
 
 - **Training throughput (`E:\kugiri\manifest\old_runs\joint_v3_to_15000.log`):**
   - Before step 5,000 (no GPU memory cap, no wait logging): started at 76–77 chunks/s, dropped to 33–34 chunks/s around steps 2,719–2,968 while a `torch.compile` check used the same GPU, and ended near 46–48 chunks/s (step 4,973: 46 chunks/s).
-  - After resuming at step 5,000 with `torch.cuda.set_per_process_memory_fraction(0.8)` (`src/kugiri/joint/train.py`, commit `9745693`): wait time for data readers was **0–2%** (mostly **1%**, after the initial 71% warm-up read), confirming data loading is not the bottleneck. GPU memory peaked briefly at **6.2 GB** (steps 5,215–5,257) and settled at **5.3 GB** reserved from step 9,966 onward. Throughput dipped to 35–39 chunks/s during steps 5,925–6,312 while the chunk-averaging test used the same GPU and otherwise ran steadily at **75–76 chunks/s**.
+  - After resuming at step 5,000 with `torch.cuda.set_per_process_memory_fraction(0.8)` (`src/uika/joint/train.py`, commit `9745693`): wait time for data readers was **0–2%** (mostly **1%**, after the initial 71% warm-up read), confirming data loading is not the bottleneck. GPU memory peaked briefly at **6.2 GB** (steps 5,215–5,257) and settled at **5.3 GB** reserved from step 9,966 onward. Throughput dipped to 35–39 chunks/s during steps 5,925–6,312 while the chunk-averaging test used the same GPU and otherwise ran steadily at **75–76 chunks/s**.
   - A full GPU pushing allocations into system RAM on Windows is the **likely, unproven** cause of the earlier slowdown.
   - Any other concurrent GPU job halves training speed.
 - **Operational lessons:**
-  - On 22 Dec, the PC slept from **02:05 to 06:48** (4 h 43 min lost) because no process held it awake between two jobs. Fixed with `python -m kugiri.keepawake --pid` (commit `b5acf8d`).
+  - On 22 Dec, the PC slept from **02:05 to 06:48** (4 h 43 min lost) because no process held it awake between two jobs. Fixed with `python -m uika.keepawake --pid` (commit `b5acf8d`).
   - A restarted run re-read the same training songs until the shard-reader seed was tied to the step (`seed = a.seed + step`, commit `0811118`).
 - **Hidden-state extraction / packing:** `E:\kugiri\manifest\full_run\pack.log` completed `20,032/20,032` songs at **341x real time**. `E:\kugiri\manifest\full_run\ssl_sub.log` shows **248x real time** at 1,706/2,725 songs (no final line).
 - **Desktop app:** A fresh-install test as a new user succeeded (17 lines, 1 marked `CHECK`, 13 min while competing with another GPU job). The default was `pilot_v2` then; `joint_v3` followed, and `joint_v3_avg` since the evening of 22 Dec.
@@ -400,7 +400,7 @@ were over 500 ms off on average, with a hint about 200 or 500 ms off (standard d
   0.13 s of the first timing (line average). The sixth, a single "ta", had been wrong before and moved to where the hand-timed
   file has it. No other line moved. One fix takes about 0.5 s on the graphics card.
 - The gain on `km_val` is within chance, but a line that is seconds off is a real nuisance. In the app as "Fix lines…" since 22 Dec
-  (`src/kugiri/output/retime.py`, `src/kugiri/app/fixlines.py`): the user picks the lines, so good lines are not touched.
+  (`src/uika/output/retime.py`, `src/uika/app/fixlines.py`): the user picks the lines, so good lines are not touched.
 
 ---
 
@@ -523,7 +523,7 @@ test is too favourable: its "full mix only" row did not use the pause penalty th
 - The per-line rule was picked after seeing several rules on these songs, so its figures are slightly favourable.
 - Always using the vocals is no clear gain. The choice by certainty is what makes it work.
 
-**In the app** (`src/kugiri/output/second_try.py`, setting "Try harder on difficult songs", `--try-harder`). Against the app's
+**In the app** (`src/uika/output/second_try.py`, setting "Try harder on difficult songs", `--try-harder`). Against the app's
 real first answer the gain is smaller but still clear (`listen/voc3.py`, `voc4.py`, the same 150 songs):
 
 | Which answer | MAE | Capped at 500 | Over 500 ms off (points) | Songs better / worse |
@@ -540,13 +540,13 @@ real first answer the gain is smaller but still clear (`listen/voc3.py`, `voc4.p
 - Cost on the RTX 3070 Ti: 5 s more for a 90 s song, 12 to 14 s for 280 s, 4.4 GB of graphics memory at most. On the processor one 11 s
   piece took 44 s, so about four times the length of the song. Download 141 MB (870 MB before
   23 Dec).
-- The separator is written in plain torch in `src/kugiri/output/vocals.py`, so the app needs no separation package. Its output is
+- The separator is written in plain torch in `src/uika/output/vocals.py`, so the app needs no separation package. Its output is
   the same as that of `audio-separator` except for the volume.
 
 ## Smaller model files (23 Dec)
 
 All three models can be stored in 481 MB instead of 2,196 MB without a measurable loss of accuracy. The files are made by
-`scripts/pack_models.py` and read by `kugiri.packed`. They are
+`scripts/pack_models.py` and read by `uika.packed`. They are
 published at `boonyakorn-tan/kugiri` and the app downloads them; it still reads the large files too. Speed and memory stay the same, because the weights are unpacked when a file is loaded.
 
 | Model | Before | After | How |

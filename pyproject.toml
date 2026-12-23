@@ -1,6 +1,6 @@
 [project]
-name = "kugiri"
-version = "0.2.1"
+name = "uika"
+version = "0.3.0"
 description = "Coarse-to-fine mora alignment for Japanese karaoke"
 requires-python = ">=3.11,<3.12"
 license = "MIT"
@@ -21,7 +21,7 @@ ml = [
     "yohane",  # baseline (MIT): NextFire forced aligner
 ]
 sep = ["audio-separator[gpu]>=0.30"]
-# The desktop app (src/kugiri/app, launched by Kugiri.cmd / kugiri.sh). Same torch / transformers pins as "ml", but without
+# The desktop app (src/uika/app, launched by Uika.cmd / uika.sh). Same torch / transformers pins as "ml", but without
 # yohane (a git dependency: the end user has no git) -- nextfire.py has built-in fallbacks for the two yohane helpers.
 app = [
     "torch==2.15.0",
@@ -55,7 +55,7 @@ requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/kugiri"]
+packages = ["src/uika"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

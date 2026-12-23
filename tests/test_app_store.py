@@ -1,9 +1,10 @@
 """Settings file: new fields, old files, damaged values, and the title that is never remembered."""
 
 import json
+import sys
 from dataclasses import fields
 
-from kugiri.app import store
+from uika.app import store
 
 
 def test_round_trip_keeps_every_field(tmp_path):
@@ -58,3 +59,15 @@ def test_the_guidelines_switch_is_on_by_default_and_is_stored(tmp_path):
     assert store.load_settings(tmp_path).km_rules is False
     store.settings_path(tmp_path).write_text(json.dumps({"km_rules": "no"}), encoding="utf-8")
     assert store.load_settings(tmp_path).km_rules is True  # a damaged value: back to the default
+
+
+def test_models_and_settings_of_the_old_name_are_taken_over(tmp_path, monkeypatch):
+    monkeypatch.delenv(store.ENV_HOME, raising=False)
+    home, old = tmp_path / "Uika", tmp_path / ("Kugiri" if sys.platform == "win32" else "kugiri")
+    (old / "models" / "aligner").mkdir(parents=True)
+    (old / "settings.json").write_text("old", encoding="utf-8")
+    home.mkdir()
+    (home / "settings.json").write_text("new", encoding="utf-8")
+    store.adopt_old_home(home)
+    assert (home / "models" / "aligner").is_dir() and not (old / "models").exists()
+    assert (home / "settings.json").read_text(encoding="utf-8") == "new"  # what is already there stays

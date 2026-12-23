@@ -3,9 +3,9 @@
 import numpy as np
 import pytest
 
-from kugiri.joint import data as D
-from kugiri.joint import decode as K
-from kugiri.joint import train as T
+from uika.joint import data as D
+from uika.joint import decode as K
+from uika.joint import train as T
 
 
 def fake_song(kid="k", n=30, seconds=40.0, ssl=16, seed=0):
@@ -121,7 +121,7 @@ def test_mel_packing_round_trip():
 
 def test_train_step_learns_and_evaluates():
     torch = pytest.importorskip("torch")
-    from kugiri.joint.model import JointModel, boundary_loss
+    from uika.joint.model import JointModel, boundary_loss
 
     torch.manual_seed(0)
     songs = [fake_song(str(i), seed=i) for i in range(2)]
@@ -145,7 +145,7 @@ def test_train_step_learns_and_evaluates():
 
 
 def test_shards_round_trip_and_stream(tmp_path):
-    from kugiri.joint.pack import ShardBatches, load_shard, save_shard, shard_path
+    from uika.joint.pack import ShardBatches, load_shard, save_shard, shard_path
 
     songs = [fake_song(str(i), seed=i, seconds=30) for i in range(4)]
     outs = [tmp_path / "a", tmp_path / "b"]
@@ -160,7 +160,7 @@ def test_shards_round_trip_and_stream(tmp_path):
 
 
 def test_p_off_is_the_mass_outside_the_window():
-    from kugiri.joint.train import p_off
+    from uika.joint.train import p_off
 
     s = fake_song(n=2, seconds=30)
     lp = np.full((2, 2, D.CHUNK), -30.0)
@@ -172,10 +172,10 @@ def test_p_off_is_the_mass_outside_the_window():
 
 def test_export_refine_and_flags(tmp_path):
     torch = pytest.importorskip("torch")
-    from kugiri.align.common import AlignResult, LineInfo, SylHyp
-    from kugiri.joint import infer as I
-    from kugiri.joint.model import JointModel
-    from kugiri.types import Line, Syllable
+    from uika.align.common import AlignResult, LineInfo, SylHyp
+    from uika.joint import infer as I
+    from uika.joint.model import JointModel
+    from uika.types import Line, Syllable
 
     m = JointModel(len(D.token_table()), n_em=5, d=32, heads=2, layers=1, kernel=5)
     torch.save({"state": m.state_dict(), "cfg": m.cfg}, tmp_path / "a.pt")
@@ -194,7 +194,7 @@ def test_export_refine_and_flags(tmp_path):
 
 def test_song_features_reuse_what_the_emitter_kept():
     torch = pytest.importorskip("torch")
-    from kugiri.joint import ssl as S
+    from uika.joint import ssl as S
 
     rng = np.random.default_rng(0)
     pca = {k: v for i in S.LAYERS for k, v in ((f"mean_{i}", np.zeros(8, np.float32)), (f"proj_{i}", rng.normal(size=(8, S.DIM)).astype(np.float32)))}

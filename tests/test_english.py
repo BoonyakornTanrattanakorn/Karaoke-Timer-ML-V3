@@ -2,8 +2,8 @@
 
 import pytest
 
-from kugiri.output import english as E
-from kugiri.output import syllabify as SY
+from uika.output import english as E
+from uika.output import syllabify as SY
 
 
 @pytest.mark.parametrize("word,cut", [

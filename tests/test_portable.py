@@ -7,10 +7,10 @@ from pathlib import Path
 
 import pytest
 
-from kugiri.app import ffmpeg as FF
-from kugiri.app import fixlines as FL
-from kugiri.app.manifest import load_manifest
-from kugiri.output import adapter
+from uika.app import ffmpeg as FF
+from uika.app import fixlines as FL
+from uika.app.manifest import load_manifest
+from uika.output import adapter
 
 
 def fake_package(monkeypatch, answer):
@@ -59,7 +59,7 @@ def test_no_cuda_question_reaches_the_driver_without_a_card(monkeypatch, card):
     torch = pytest.importorskip("torch")
     from transformers.utils.import_utils import is_cuda_stream_capturing
 
-    from kugiri.align.nextfire import no_cuda_guard
+    from uika.align.nextfire import no_cuda_guard
 
     asked = []
     monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: bool(asked.append(1)))

@@ -23,12 +23,12 @@ jobs:
         if: runner.os != 'Windows'
         run: |
           sh installer/install.sh --setup-only
-          "$HOME/.local/share/kugiri/app/.venv/bin/python" scripts/smoke_test.py out --device cpu
+          "$HOME/.local/share/uika/app/.venv/bin/python" scripts/smoke_test.py out --device cpu
       - name: Windows
         if: runner.os == 'Windows'
         shell: powershell
         env:
-          KUGIRI_NO_START: "1"
+          UIKA_NO_START: "1"
         run: |
           & installer\install.ps1
-          if (-not (Test-Path "$env:LOCALAPPDATA\Kugiri\app\Kugiri.cmd")) { exit 1 }
+          if (-not (Test-Path "$env:LOCALAPPDATA\Uika\app\Uika.cmd")) { exit 1 }

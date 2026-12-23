@@ -2,7 +2,7 @@ import os
 
 import pytest
 
-from kugiri.durable import write_durable, write_text_durable
+from uika.durable import write_durable, write_text_durable
 
 
 def test_replaces_after_flushing_to_disk(tmp_path, monkeypatch):

@@ -587,78 +587,6 @@ wheels = [
 ]
 
 [[package]]
-name = "kugiri"
-version = "0.2.1"
-source = { editable = "." }
-dependencies = [
-    { name = "numpy" },
-    { name = "pyarrow" },
-    { name = "requests" },
-    { name = "soundfile" },
-    { name = "tqdm" },
-]
-
-[package.optional-dependencies]
-app = [
-    { name = "cutlet" },
-    { name = "imageio-ffmpeg", marker = "sys_platform != 'win32'" },
-    { name = "tkinterdnd2" },
-    { name = "torch", version = "2.15.0", source = { registry = "https://pypi.org/simple" }, marker = "sys_platform == 'darwin'" },
-    { name = "torch", version = "2.15.0+cu132", source = { registry = "https://download.pytorch.org/whl/cu132" }, marker = "sys_platform != 'darwin'" },
-    { name = "torchaudio" },
-    { name = "transformers" },
-    { name = "unidic-lite" },
-]
-ml = [
-    { name = "pysubs2" },
-    { name = "torch", version = "2.15.0", source = { registry = "https://pypi.org/simple" }, marker = "sys_platform == 'darwin'" },
-    { name = "torch", version = "2.15.0+cu132", source = { registry = "https://download.pytorch.org/whl/cu132" }, marker = "sys_platform != 'darwin'" },
-    { name = "torchaudio" },
-    { name = "transformers" },
-    { name = "yohane" },
-]
-sep = [
-    { name = "audio-separator", extra = ["gpu"] },
-]
-
-[package.dev-dependencies]
-dev = [
-    { name = "psutil" },
-    { name = "pytest" },
-]
-
-[package.metadata]
-requires-dist = [
-    { name = "audio-separator", extras = ["gpu"], marker = "extra == 'sep'", specifier = ">=0.30" },
-    { name = "cutlet", marker = "extra == 'app'", specifier = ">=0.5,<1" },
-    { name = "imageio-ffmpeg", marker = "sys_platform != 'win32' and extra == 'app'", specifier = ">=0.6,<1" },
-    { name = "numpy", specifier = ">=1.26" },
-    { name = "pyarrow", specifier = ">=15" },
-    { name = "pysubs2", marker = "extra == 'ml'", specifier = ">=1.4.4,<2" },
-    { name = "requests", specifier = ">=2.31" },
-    { name = "soundfile", specifier = ">=0.12" },
-    { name = "tkinterdnd2", marker = "extra == 'app'", specifier = ">=0.4,<1" },
-    { name = "torch", marker = "sys_platform == 'darwin' and extra == 'app'", specifier = "==2.15.0" },
-    { name = "torch", marker = "sys_platform == 'darwin' and extra == 'ml'", specifier = "==2.15.0" },
-    { name = "torch", marker = "sys_platform != 'darwin' and extra == 'app'", specifier = "==2.15.0", index = "https://download.pytorch.org/whl/cu132" },
-    { name = "torch", marker = "sys_platform != 'darwin' and extra == 'ml'", specifier = "==2.15.0", index = "https://download.pytorch.org/whl/cu132" },
-    { name = "torchaudio", marker = "extra == 'app'", specifier = "==2.11.1" },
-    { name = "torchaudio", marker = "extra == 'ml'", specifier = "==2.11.1" },
-    { name = "tqdm", specifier = ">=4.66" },
-    { name = "transformers", marker = "extra == 'app'", specifier = ">=5,<6" },
-    { name = "transformers", marker = "extra == 'ml'", specifier = ">=5,<6" },
-    { name = "unidic-lite", marker = "extra == 'app'", specifier = ">=1.0.8,<2" },
-    { name = "yohane", marker = "extra == 'ml'", git = "https://github.com/Japan7/yohane" },
-]
-provides-extras = ["ml", "sep", "app"]
-
-[package.metadata.requires-dev]
-dev = [
-    { name = "psutil", specifier = ">=7.2.2" },
-    { name = "pytest", specifier = ">=8" },
-]
-
-[[package]]
 name = "lazy-loader"
 version = "0.6"
 source = { registry = "https://pypi.org/simple" }
@@ -1789,6 +1717,78 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/ff/50/0195198eb1d75bab716bb0a813abea4cc394bfa17a92a189f021a34859af/typing_inspection-0.4.5.tar.gz", hash = "sha256:7f16c411e7930dc79596d42ab44672a3fe5f60eb34b781a1647e7872363120c7", size = 81194, upload-time = "2026-11-04T14:13:23.774Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/de/0c/ea2544850a7c135e15033a5c7a8e7211136184b7ae63e2239d557c2b3019/typing_inspection-0.4.5-py3-none-any.whl", hash = "sha256:bc210535442b39e1bf2805e0c7a17dfd6a4ace760c84c7f7d16245d23a6b1c39", size = 14874, upload-time = "2026-11-04T14:13:22.616Z" },
+]
+
+[[package]]
+name = "uika"
+version = "0.3.0"
+source = { editable = "." }
+dependencies = [
+    { name = "numpy" },
+    { name = "pyarrow" },
+    { name = "requests" },
+    { name = "soundfile" },
+    { name = "tqdm" },
+]
+
+[package.optional-dependencies]
+app = [
+    { name = "cutlet" },
+    { name = "imageio-ffmpeg", marker = "sys_platform != 'win32'" },
+    { name = "tkinterdnd2" },
+    { name = "torch", version = "2.15.0", source = { registry = "https://pypi.org/simple" }, marker = "sys_platform == 'darwin'" },
+    { name = "torch", version = "2.15.0+cu132", source = { registry = "https://download.pytorch.org/whl/cu132" }, marker = "sys_platform != 'darwin'" },
+    { name = "torchaudio" },
+    { name = "transformers" },
+    { name = "unidic-lite" },
+]
+ml = [
+    { name = "pysubs2" },
+    { name = "torch", version = "2.15.0", source = { registry = "https://pypi.org/simple" }, marker = "sys_platform == 'darwin'" },
+    { name = "torch", version = "2.15.0+cu132", source = { registry = "https://download.pytorch.org/whl/cu132" }, marker = "sys_platform != 'darwin'" },
+    { name = "torchaudio" },
+    { name = "transformers" },
+    { name = "yohane" },
+]
+sep = [
+    { name = "audio-separator", extra = ["gpu"] },
+]
+
+[package.dev-dependencies]
+dev = [
+    { name = "psutil" },
+    { name = "pytest" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "audio-separator", extras = ["gpu"], marker = "extra == 'sep'", specifier = ">=0.30" },
+    { name = "cutlet", marker = "extra == 'app'", specifier = ">=0.5,<1" },
+    { name = "imageio-ffmpeg", marker = "sys_platform != 'win32' and extra == 'app'", specifier = ">=0.6,<1" },
+    { name = "numpy", specifier = ">=1.26" },
+    { name = "pyarrow", specifier = ">=15" },
+    { name = "pysubs2", marker = "extra == 'ml'", specifier = ">=1.4.4,<2" },
+    { name = "requests", specifier = ">=2.31" },
+    { name = "soundfile", specifier = ">=0.12" },
+    { name = "tkinterdnd2", marker = "extra == 'app'", specifier = ">=0.4,<1" },
+    { name = "torch", marker = "sys_platform == 'darwin' and extra == 'app'", specifier = "==2.15.0" },
+    { name = "torch", marker = "sys_platform == 'darwin' and extra == 'ml'", specifier = "==2.15.0" },
+    { name = "torch", marker = "sys_platform != 'darwin' and extra == 'app'", specifier = "==2.15.0", index = "https://download.pytorch.org/whl/cu132" },
+    { name = "torch", marker = "sys_platform != 'darwin' and extra == 'ml'", specifier = "==2.15.0", index = "https://download.pytorch.org/whl/cu132" },
+    { name = "torchaudio", marker = "extra == 'app'", specifier = "==2.11.1" },
+    { name = "torchaudio", marker = "extra == 'ml'", specifier = "==2.11.1" },
+    { name = "tqdm", specifier = ">=4.66" },
+    { name = "transformers", marker = "extra == 'app'", specifier = ">=5,<6" },
+    { name = "transformers", marker = "extra == 'ml'", specifier = ">=5,<6" },
+    { name = "unidic-lite", marker = "extra == 'app'", specifier = ">=1.0.8,<2" },
+    { name = "yohane", marker = "extra == 'ml'", git = "https://github.com/Japan7/yohane" },
+]
+provides-extras = ["ml", "sep", "app"]
+
+[package.metadata.requires-dev]
+dev = [
+    { name = "psutil", specifier = ">=7.2.2" },
+    { name = "pytest", specifier = ">=8" },
 ]
 
 [[package]]

@@ -1,4 +1,4 @@
-"""Tests for kugiri.data.mora (romaji / kana -> phonetic mora tokens)."""
+"""Tests for uika.data.mora (romaji / kana -> phonetic mora tokens)."""
 
 from __future__ import annotations
 
@@ -6,8 +6,8 @@ import random
 
 import pytest
 
-from kugiri.data import mora as M
-from kugiri.data.mora import (
+from uika.data import mora as M
+from uika.data.mora import (
     MORA_VOCAB,
     MoraStats,
     kana_to_mora,
@@ -15,7 +15,7 @@ from kugiri.data.mora import (
     syllable_to_mora,
     vocab_index,
 )
-from kugiri.types import Line, Syllable
+from uika.types import Line, Syllable
 
 
 def mk_line(*texts: str) -> Line:

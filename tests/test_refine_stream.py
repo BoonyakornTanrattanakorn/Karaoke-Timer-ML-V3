@@ -18,11 +18,11 @@ psutil = pytest.importorskip("psutil")
 
 from refine_synth import make_song  # noqa: E402
 
-from kugiri.align.common import save_result  # noqa: E402
-from kugiri.refine import dataset as D  # noqa: E402
-from kugiri.refine import infer as I  # noqa: E402
-from kugiri.refine import stream as S  # noqa: E402
-from kugiri.refine.train import TrainConfig, load_split_songs, train_model  # noqa: E402
+from uika.align.common import save_result  # noqa: E402
+from uika.refine import dataset as D  # noqa: E402
+from uika.refine import infer as I  # noqa: E402
+from uika.refine import stream as S  # noqa: E402
+from uika.refine.train import TrainConfig, load_split_songs, train_model  # noqa: E402
 
 PROGRESS_RE = re.compile(r"^\[(\d+)/(\d+)\] \S+ (\S+)", re.M)
 
@@ -323,7 +323,7 @@ def test_exclude_kids_drops_train_only(tmp_path, monkeypatch):
         kw.setdefault("feats_dir", feats_dir)
         return real_load_song(kid, rd, **kw)
 
-    monkeypatch.setattr("kugiri.refine.train.load_song", _patched_load_song)
+    monkeypatch.setattr("uika.refine.train.load_song", _patched_load_song)
     val_songs = load_split_songs(run_dir, ["val"], splits_file, kmbase, ("mix",), half_ms=160,
                                  min_coverage=0.0, log=lambda *_: None, gap_hint=False)
     assert [s.kid for s in val_songs] == ["val_00", "val_01"]
@@ -408,7 +408,7 @@ def test_read_songs_matches_hydrate_song(tmp_path):
 
 
 def test_probs_copy_gives_the_same_songs(tmp_path):
-    from kugiri.refine import probs as P
+    from uika.refine import probs as P
 
     run_dir, feats_dir, kmbase, splits_file, _ = _write_synth_dataset(tmp_path, n_train=3, n_val=1, n_lines=2)
     meta = _load_meta_train(run_dir, feats_dir, kmbase, splits_file, workers=1)

@@ -1,4 +1,4 @@
-"""Stage B (kugiri.refine): Stage A run -> refined run -> report, on a tiny synthetic KM base."""
+"""Stage B (uika.refine): Stage A run -> refined run -> report, on a tiny synthetic KM base."""
 
 import json
 
@@ -12,16 +12,16 @@ torch = pytest.importorskip("torch")
 from refine_synth import make_song  # noqa: E402
 from test_eval_run import ASS, KID, make_base  # noqa: E402
 
-from kugiri.align.common import AlignResult, SylHyp, load_result, save_result  # noqa: E402
-from kugiri.data.ass import parse_ass_text  # noqa: E402
-from kugiri.eval.metrics import offset_scored_mask, units_from_lines  # noqa: E402
-from kugiri.refine import classes as C  # noqa: E402
-from kugiri.refine import dataset as D  # noqa: E402
-from kugiri.refine import features as F  # noqa: E402
-from kugiri.refine import infer as I  # noqa: E402
-from kugiri.refine import report as RP  # noqa: E402
-from kugiri.refine.model import Refiner, decode_offsets  # noqa: E402
-from kugiri.refine.train import TrainConfig, train_model, val_errors  # noqa: E402
+from uika.align.common import AlignResult, SylHyp, load_result, save_result  # noqa: E402
+from uika.data.ass import parse_ass_text  # noqa: E402
+from uika.eval.metrics import offset_scored_mask, units_from_lines  # noqa: E402
+from uika.refine import classes as C  # noqa: E402
+from uika.refine import dataset as D  # noqa: E402
+from uika.refine import features as F  # noqa: E402
+from uika.refine import infer as I  # noqa: E402
+from uika.refine import report as RP  # noqa: E402
+from uika.refine.model import Refiner, decode_offsets  # noqa: E402
+from uika.refine.train import TrainConfig, train_model, val_errors  # noqa: E402
 
 
 def _stage_a_run(tmp_path, shift=70):
@@ -29,7 +29,7 @@ def _stage_a_run(tmp_path, shift=70):
     base, audio = make_base(tmp_path)
     run = tmp_path / "runs" / "A"
     run.mkdir(parents=True)
-    from kugiri.eval.run import load_reference
+    from uika.eval.run import load_reference
 
     lines, dur = load_reference(KID, base)
     res = AlignResult(kid=KID, mode="global", audio_source="mix", model="fake", device="cpu", audio_dur_s=1.0)
@@ -202,10 +202,10 @@ def test_refine_run_with_end_model_no_hint_end_to_end(tmp_path):
 
 
 def test_train_cli_merge_and_tune(tmp_path, monkeypatch):
-    """End-to-end test for ``kugiri.refine.train --merge`` (seed ensemble + val re-tuning)."""
+    """End-to-end test for ``uika.refine.train --merge`` (seed ensemble + val re-tuning)."""
     import pyarrow as pa
 
-    from kugiri.refine import train as TR
+    from uika.refine import train as TR
 
     base, audio, run = _stage_a_run(tmp_path)
     splits = tmp_path / "splits.parquet"

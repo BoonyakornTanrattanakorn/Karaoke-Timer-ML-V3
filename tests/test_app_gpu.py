@@ -6,7 +6,7 @@ import types
 
 import pytest
 
-from kugiri.app import gpu, store
+from uika.app import gpu, store
 
 ASK = gpu.fast_gpu  # the real one: conftest.py replaces it for every test
 

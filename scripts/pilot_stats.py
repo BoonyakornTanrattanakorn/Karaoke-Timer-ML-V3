@@ -2,8 +2,8 @@
 
     uv run python scripts/pilot_stats.py            # prints + writes data/manifest/stats.md
 
-Needs the manifests written by (in order) ``kugiri.data.kmbase``, ``kugiri.data.quality``,
-``kugiri.data.pairs build``, ``kugiri.data.splits`` and ``kugiri.data.pairs select`` (missing
+Needs the manifests written by (in order) ``uika.data.kmbase``, ``uika.data.quality``,
+``uika.data.pairs build``, ``uika.data.splits`` and ``uika.data.pairs select`` (missing
 optional pieces are skipped). Metadata part = whole JA catalogue (hours = media duration from the
 kara.json); pilot part = the pilot kids, with audio hours from ``fetch_state.sqlite``.
 """
@@ -22,8 +22,8 @@ import numpy as np
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from kugiri.config import MANIFEST_DIR  # noqa: E402
-from kugiri.data.splits import build_groups, group_stats  # noqa: E402
+from uika.config import MANIFEST_DIR  # noqa: E402
+from uika.data.splits import build_groups, group_stats  # noqa: E402
 
 
 def read(path: Path) -> list[dict]:
@@ -121,7 +121,7 @@ def main() -> None:
         if (m / "pilot_kids.txt").exists() else set()
     audio = audio_info(m / "fetch_state.sqlite")
 
-    md: list[str] = ["# Kugiri Phase 1 stats", ""]
+    md: list[str] = ["# Uika Phase 1 stats", ""]
     md += ["## Full JA catalogue (metadata + .ass)", "",
            table(DESC_HEADER, [["all"] + fmt_desc(describe(set(cat), cat, qual))]), "",
            "hours = media duration from kara.json; sung h = sum of per-line sung spans; mora = non-English "

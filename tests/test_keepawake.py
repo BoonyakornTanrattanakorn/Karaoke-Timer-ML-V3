@@ -4,7 +4,7 @@ import time
 
 import pytest
 
-from kugiri import keepawake
+from uika import keepawake
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows only")

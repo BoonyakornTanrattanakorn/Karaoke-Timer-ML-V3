@@ -1,15 +1,15 @@
-"""Tests for kugiri.align (no model download: emissions are synthetic)."""
+"""Tests for uika.align (no model download: emissions are synthetic)."""
 
 import numpy as np
 import pytest
 
-from kugiri.align import nextfire as nf
-from kugiri.align.common import AlignResult, load_result, save_result, snap_ends, to_units
-from kugiri.align.write_ass import build_ass
-from kugiri.data.ass import parse_ass_text
-from kugiri.data.mora import syllable_to_mora
-from kugiri.eval.metrics import units_from_lines
-from kugiri.types import Line, Syllable
+from uika.align import nextfire as nf
+from uika.align.common import AlignResult, load_result, save_result, snap_ends, to_units
+from uika.align.write_ass import build_ass
+from uika.data.ass import parse_ass_text
+from uika.data.mora import syllable_to_mora
+from uika.eval.metrics import units_from_lines
+from uika.types import Line, Syllable
 
 VOCAB = {c: i + 1 for i, c in enumerate("abcdefghijklmnopqrstuvwxyz'")}  # blank = 0
 BLANK = 0

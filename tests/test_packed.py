@@ -1,4 +1,4 @@
-"""Small model files (kugiri.packed): what is written comes back, and the loaders accept both kinds of file."""
+"""Small model files (uika.packed): what is written comes back, and the loaders accept both kinds of file."""
 
 import numpy as np
 import pytest
@@ -6,7 +6,7 @@ import pytest
 torch = pytest.importorskip("torch")
 pytest.importorskip("safetensors")
 
-from kugiri import packed as P  # noqa: E402
+from uika import packed as P  # noqa: E402
 
 
 def matrix(rows=6, cols=64, seed=0):
@@ -69,7 +69,7 @@ def test_what_counts_as_packed(tmp_path):
 
 def test_speech_model_from_a_packed_folder(tmp_path):
     transformers = pytest.importorskip("transformers")
-    from kugiri.align.nextfire import load_packed_ctc
+    from uika.align.nextfire import load_packed_ctc
 
     cfg = transformers.Wav2Vec2Config(vocab_size=12, hidden_size=32, num_hidden_layers=2, num_attention_heads=2,
                                       intermediate_size=64, conv_dim=(16, 16), conv_stride=(5, 4), conv_kernel=(10, 8),
@@ -96,7 +96,7 @@ def test_speech_model_from_a_packed_folder(tmp_path):
 
 
 def test_separator_from_a_packed_file(tmp_path, monkeypatch):
-    from kugiri.output import vocals as V
+    from uika.output import vocals as V
 
     monkeypatch.setattr(V, "DIM", 64)  # the same network, narrower: quick to write and read
     torch.manual_seed(0)
@@ -111,9 +111,9 @@ def test_separator_from_a_packed_file(tmp_path, monkeypatch):
 
 
 def test_fine_timing_model_as_a_small_file(tmp_path):
-    from kugiri.joint import infer as I
-    from kugiri.joint.model import JointModel
-    from kugiri.output.adapter import load_refiner
+    from uika.joint import infer as I
+    from uika.joint.model import JointModel
+    from uika.output.adapter import load_refiner
 
     torch.manual_seed(0)
     model = JointModel(n_tok=20, n_ssl=16, d=64, layers=1)

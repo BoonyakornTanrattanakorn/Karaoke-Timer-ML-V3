@@ -5,7 +5,7 @@ suspended for the rest (NtSuspendProcess), which lowers average GPU and CPU load
 noise, at the cost of proportionally longer runtimes. It also lowers the priority and restricts
 the tree to ``--cores`` logical CPUs.
 
-    uv run python scripts/cool.py --duty 0.6 -- uv run python -m kugiri.data.separate ...
+    uv run python scripts/cool.py --duty 0.6 -- uv run python -m uika.data.separate ...
     uv run python scripts/cool.py --duty 0.6 --pid 1234 --pid 5678
 """
 

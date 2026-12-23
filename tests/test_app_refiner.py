@@ -2,9 +2,9 @@
 
 from pathlib import Path
 
-from kugiri.app import refiner as RF
-from kugiri.app.manifest import FileSpec, RefinerSpec
-from kugiri.app.store import Settings, load_settings, save_settings
+from uika.app import refiner as RF
+from uika.app.manifest import FileSpec, RefinerSpec
+from uika.app.store import Settings, load_settings, save_settings
 
 
 def spec(url=True, local_dir="refine/pilot_v2") -> RefinerSpec:
@@ -93,11 +93,11 @@ def test_settings_file_round_trip_and_damage(tmp_path):
 
 
 def test_app_home_can_be_overridden(monkeypatch, tmp_path):
-    from kugiri.app import store
+    from uika.app import store
 
-    monkeypatch.setenv("KUGIRI_APP_HOME", str(tmp_path / "h"))
+    monkeypatch.setenv("UIKA_APP_HOME", str(tmp_path / "h"))
     assert store.app_home() == tmp_path / "h"
-    monkeypatch.delenv("KUGIRI_APP_HOME")
+    monkeypatch.delenv("UIKA_APP_HOME")
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "local"))
     monkeypatch.setattr(store.sys, "platform", "win32")
-    assert store.app_home() == tmp_path / "local" / "Kugiri"
+    assert store.app_home() == tmp_path / "local" / "Uika"

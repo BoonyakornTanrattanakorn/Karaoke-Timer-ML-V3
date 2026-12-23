@@ -2,10 +2,10 @@
 
 import pytest
 
-from kugiri.app import lyrics as LY
-from kugiri.data.mora import line_to_mora
-from kugiri.output import syllabify as SY
-from kugiri.types import Line, Syllable
+from uika.app import lyrics as LY
+from uika.data.mora import line_to_mora
+from uika.output import syllabify as SY
+from uika.types import Line, Syllable
 
 
 class Fake:

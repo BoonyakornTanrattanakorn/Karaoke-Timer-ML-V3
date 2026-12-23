@@ -1,7 +1,7 @@
 """One whole run of the app on a made-up "song": does it work on this computer, and are the times right?
 
 The sound is synthetic vowels (a buzz through two or three resonances) at known times, so no recording is needed.
-    python scripts/smoke_test.py OUT_DIR [more options for kugiri.app, such as --device cpu]
+    python scripts/smoke_test.py OUT_DIR [more options for uika.app, such as --device cpu]
 Downloads the models if they are missing. Exit code 1 if a line starts more than 0.3 s from the truth.
 """
 
@@ -66,7 +66,7 @@ def line_starts(ass: Path) -> list[float]:
 
 
 def main() -> int:
-    from kugiri.app.__main__ import main as app
+    from uika.app.__main__ import main as app
 
     out = Path(sys.argv[1])
     out.mkdir(parents=True, exist_ok=True)
@@ -77,7 +77,7 @@ def main() -> int:
     if rc:
         return rc
     got = line_starts(out / "vowels.ass")
-    print("line starts, truth:", [round(t, 2) for t in truth], "Kugiri:", [round(t, 2) for t in got])
+    print("line starts, truth:", [round(t, 2) for t in truth], "Uika:", [round(t, 2) for t in got])
     ok = len(got) == len(truth) and all(abs(a - b) <= 0.3 for a, b in zip(got, truth))
     print("OK" if ok else "WRONG: a line is more than 0.3 s off")
     return 0 if ok else 1

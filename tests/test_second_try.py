@@ -6,11 +6,11 @@ import numpy as np
 import pytest
 import torch
 
-from kugiri.align.common import AlignResult, LineInfo, SylHyp
-from kugiri.app.errors import Cancelled
-from kugiri.output import adapter, vocals
-from kugiri.output import second_try as ST
-from kugiri.output import time_song as TS
+from uika.align.common import AlignResult, LineInfo, SylHyp
+from uika.app.errors import Cancelled
+from uika.output import adapter, vocals
+from uika.output import second_try as ST
+from uika.output import time_song as TS
 
 
 def result(starts, scores):
@@ -68,7 +68,7 @@ def pipe(monkeypatch, tmp_path):
     monkeypatch.setattr(adapter, "run_stage_a", lambda *a, **k: sa)
     monkeypatch.setattr(adapter, "refine_hypotheses", refine)
     monkeypatch.setattr(ST, "listen_to_voice", lambda *a: heard.append(a) or np.zeros((5, 3)))
-    monkeypatch.setattr("kugiri.align.robust.align_lines_robust", lambda *a, **k: result([1500, 5500, 9500], [0.1] * 3))
+    monkeypatch.setattr("uika.align.robust.align_lines_robust", lambda *a, **k: result([1500, 5500, 9500], [0.1] * 3))
     song = tmp_path / "s.mp3"
     song.write_bytes(b"x")
 

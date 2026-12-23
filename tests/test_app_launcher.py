@@ -1,4 +1,4 @@
-"""Kugiri.cmd, run for real with a fake ``uv`` and a fake ``pythonw`` in a scratch copy of the repository.
+"""Uika.cmd, run for real with a fake ``uv`` and a fake ``pythonw`` in a scratch copy of the repository.
 
 Covers the control flow of the launcher (find / install uv, sync with the frozen, non-dev options, start the app
 without a console, keep errors on screen). It cannot test the real uv installer or a real sync."""
@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-LAUNCHER = Path(__file__).resolve().parents[1] / "Kugiri.cmd"
+LAUNCHER = Path(__file__).resolve().parents[1] / "Uika.cmd"
 pytestmark = pytest.mark.skipif(sys.platform != "win32", reason="Windows batch file")
 
 
@@ -27,13 +27,13 @@ def test_launcher_has_windows_line_endings_and_no_admin_steps():
 def box(tmp_path):
     repo = tmp_path / "repo with space"
     repo.mkdir()
-    shutil.copy(LAUNCHER, repo / "Kugiri.cmd")
+    shutil.copy(LAUNCHER, repo / "Uika.cmd")
     fake = tmp_path / "fakebin"
     fake.mkdir()
     prof = tmp_path / "profile"
     (prof / "AppData" / "Local").mkdir(parents=True)
     log = tmp_path / "calls.log"
-    env = {k: v for k, v in os.environ.items() if k.upper() not in ("KUGIRI_APP_HOME", "PYTHONPATH")}
+    env = {k: v for k, v in os.environ.items() if k.upper() not in ("UIKA_APP_HOME", "PYTHONPATH")}
     env.update(USERPROFILE=str(prof), LOCALAPPDATA=str(prof / "AppData" / "Local"), FAKE_LOG=str(log))
     # a PATH with the system directories (cmd, where, timeout) but no uv
     sysdir = os.environ.get("SystemRoot", "C:\\Windows")
@@ -42,7 +42,7 @@ def box(tmp_path):
 
 
 def run(box, timeout=60):
-    return subprocess.run(["cmd", "/c", str(box.repo / "Kugiri.cmd")], cwd=str(box.repo), env=box.env, capture_output=True,
+    return subprocess.run(["cmd", "/c", str(box.repo / "Uika.cmd")], cwd=str(box.repo), env=box.env, capture_output=True,
                           text=True, timeout=timeout, stdin=subprocess.DEVNULL)
 
 
@@ -65,8 +65,8 @@ def fake_uv(path: Path, *, sync_rc=0, make_venv=True):
 
 @pytest.fixture
 def started(box):
-    """A fake kugiri.app package that records that it was started (PYTHONPATH wins over the real install)."""
-    pkg = box.tmp / "fakepkg" / "kugiri" / "app"
+    """A fake uika.app package that records that it was started (PYTHONPATH wins over the real install)."""
+    pkg = box.tmp / "fakepkg" / "uika" / "app"
     pkg.mkdir(parents=True)
     (pkg.parent / "__init__.py").write_text("")
     (pkg / "__init__.py").write_text("")
@@ -91,12 +91,12 @@ def test_uv_on_path_syncs_frozen_and_starts_the_app(box, started):
             break
         time.sleep(0.1)
     assert started.exists() and started.read_text().startswith("-c") is False
-    assert (box.repo / ".venv" / "kugiri-sync-ok").exists()
+    assert (box.repo / ".venv" / "uika-sync-ok").exists()
 
 
 def test_missing_uv_is_installed_for_the_user_and_then_used(box):
     # a fake 'powershell' plays the official installer: it drops uv.cmd where the launcher looks
-    target = box.prof / "AppData" / "Local" / "Kugiri" / "uv"
+    target = box.prof / "AppData" / "Local" / "Uika" / "uv"
     (box.fake / "powershell.cmd").write_text(
         "@echo off\r\n" 'echo powershell %*>> "%FAKE_LOG%"\r\n'
         f'echo UV_INSTALL_DIR=%UV_INSTALL_DIR% UV_NO_MODIFY_PATH=%UV_NO_MODIFY_PATH% >> "%FAKE_LOG%"\r\n'

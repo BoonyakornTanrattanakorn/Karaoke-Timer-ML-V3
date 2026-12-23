@@ -8,7 +8,7 @@ frequencies (rare / unused tokens), and the conversion rate on the "kana karas" 
 >= 20 % of syllables contain kana or kanji).
 
 Lyrics files come from data/manifest/catalogue.parquet (`lyrics_filename`) and are parsed with
-kugiri.data.ass.parse_ass. Kana/kanji in non-karaoke text lines (ParsedAss.extra_text_lines)
+uika.data.ass.parse_ass. Kana/kanji in non-karaoke text lines (ParsedAss.extra_text_lines)
 are only counted separately, not part of the conversion rates.
 """
 
@@ -25,8 +25,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from kugiri.data.mora import MORA_VOCAB, MoraStats  # noqa: E402
-from kugiri.data.ass import parse_ass  # noqa: E402
+from uika.data.mora import MORA_VOCAB, MoraStats  # noqa: E402
+from uika.data.ass import parse_ass  # noqa: E402
 
 KANA_KARA_THRESHOLD = 0.05  # karas with >= 5 % kana/kanji syllables count as "kana karas"
 

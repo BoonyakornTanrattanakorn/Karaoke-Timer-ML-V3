@@ -2,8 +2,8 @@
 
 import pytest
 
-from kugiri.app import guidelines as G
-from kugiri.app import lyrics as LY
+from uika.app import guidelines as G
+from uika.app import lyrics as LY
 
 FILL = "kimi no namae wo yobu yo\nsora ni wa hoshi ga aru\n"  # makes the song Japanese
 

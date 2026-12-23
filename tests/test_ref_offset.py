@@ -1,4 +1,4 @@
-"""kugiri.data.ref_offset: estimators on synthetic data and the whole pipeline on a synthetic KM base."""
+"""uika.data.ref_offset: estimators on synthetic data and the whole pipeline on a synthetic KM base."""
 
 import json
 
@@ -7,8 +7,8 @@ import pyarrow.parquet as pq
 import pytest
 
 from asshelp import SYLS, make_ass
-from kugiri.align.common import AlignResult, SylHyp, save_result
-from kugiri.data import ref_offset as R
+from uika.align.common import AlignResult, SylHyp, save_result
+from uika.data import ref_offset as R
 
 
 def test_mora_class():

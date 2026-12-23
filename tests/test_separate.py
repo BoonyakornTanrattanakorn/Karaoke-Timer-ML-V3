@@ -1,4 +1,4 @@
-"""Tests for kugiri.data.separate with a fake separator (no model download, no GPU)."""
+"""Tests for uika.data.separate with a fake separator (no model download, no GPU)."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 import soundfile as sf
 
-from kugiri.data import separate as sep
+from uika.data import separate as sep
 
 pytest.importorskip("soxr", reason="comes with the 'sep' extra")
 

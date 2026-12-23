@@ -2,7 +2,7 @@ import numpy as np
 import pytest
 import soundfile as sf
 
-from kugiri.audio_io import read_audio
+from uika.audio_io import read_audio
 
 
 @pytest.mark.parametrize("channels", [1, 2])

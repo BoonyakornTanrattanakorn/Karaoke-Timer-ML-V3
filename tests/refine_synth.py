@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import numpy as np
 
-from kugiri.align.common import AlignResult, SylHyp
-from kugiri.refine.dataset import SongData, build_song
-from kugiri.types import Line, Syllable
+from uika.align.common import AlignResult, SylHyp
+from uika.refine.dataset import SongData, build_song
+from uika.types import Line, Syllable
 
 SYLS = ["ka", "ki", "ku", "ke", "ko", "sa", "shi", "su", "ta", "chi", "na", "ni", "ha", "ma", "ra", "N", "a", "o"]
 

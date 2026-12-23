@@ -1,6 +1,6 @@
-# Proposal: Kugiri (区切り) — coarse-to-fine mora alignment for Japanese karaoke
+# Proposal: Uika — coarse-to-fine mora alignment for Japanese karaoke
 
-*Kugiri* = "division / boundary": the system finds the boundary between sung mora.
+*Uika* = "division / boundary": the system finds the boundary between sung mora.
 
 ## 1. Summary
 
@@ -172,7 +172,7 @@ condition and the KM kana/kanji karas.
 4. **No hand-checked set.** T2 uses KM songs timed more than once; T3 uses an automatic proxy.
 5. **Vocab = phonetic mora from romaji** (most karas are romaji-only); kana/kanji karas are a
    test set.
-6. Mirroring KM media is out of scope for Kugiri. If wanted, ask KM (Discord/GitLab);
+6. Mirroring KM media is out of scope for Uika. If wanted, ask KM (Discord/GitLab);
    it would mean keeping full videos and serving bandwidth long term.
 7. Stack: `uv`, Python 3.11, PyTorch 2.15 cu132; `audio-separator` with
    `vocals_mel_band_roformer` (all vocals, so choruses survive; karaoke lead/backing models rejected); private GitHub repo; zet-wu in a git-ignored folder.
@@ -204,7 +204,7 @@ condition and the KM kana/kanji karas.
     hit@100 (+1.2 pp, CI +0.1 to +2.7). The remaining large errors are misplaced lines, a Stage A problem.
 
 **2026-12-22**
-17. **Stage B v3 is the default.** One model reads 25.6 s of audio together with the lyrics (`src/kugiri/joint/`),
+17. **Stage B v3 is the default.** One model reads 25.6 s of audio together with the lyrics (`src/uika/joint/`),
     trained on 20,032 songs and stopped at step 15,000 of 93,000: further short runs made it surer but not closer.
     Scored once on the 300 frozen test songs: onset MAE 47.7 ms against 74.4 ms for the previous default (95% CI of the
     change -41.6 to -14.7), hit@50/100/200 82.4 / 92.9 / 97.8%, line-end MAE 153 ms. Details: `docs/findings.md`.

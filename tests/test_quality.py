@@ -5,8 +5,8 @@ import math
 import pytest
 from asshelp import gen_song, make_ass
 
-from kugiri.data.ass import parse_ass_text
-from kugiri.data.quality import (
+from uika.data.ass import parse_ass_text
+from uika.data.quality import (
     RAMPS,
     USABLE_SCORE,
     _ramp,
@@ -127,7 +127,7 @@ def test_ramp_and_score_bounds():
 
 
 def test_off_vocal_version_is_hard_failure():
-    from kugiri.data.quality import OFF_VOCAL_TAG, empty_signals, off_vocal_kids, score_signals
+    from uika.data.quality import OFF_VOCAL_TAG, empty_signals, off_vocal_kids, score_signals
 
     rows = [{"kid": "a", "versions": ["x", OFF_VOCAL_TAG]}, {"kid": "b", "versions": []}, {"kid": "c", "versions": None}]
     assert off_vocal_kids(rows) == {"a"}

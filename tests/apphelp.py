@@ -115,7 +115,7 @@ def make_manifest(base: str, aligner_files: dict[str, bytes], ffmpeg_zip: bytes 
                   refiner_files: dict[str, bytes] | None = None, *, local_dir: str = "refine/t", vocals: bytes | None = None):
     """A Manifest whose urls point at the local test server (callers pass allow_http=True). The refiner has
     urls only if ``refiner_files`` is given, and there is a voice separator only if ``vocals`` is."""
-    from kugiri.app.manifest import AlignerSpec, FfmpegSpec, FileSpec, Manifest, RefinerSpec, VocalsSpec
+    from uika.app.manifest import AlignerSpec, FfmpegSpec, FileSpec, Manifest, RefinerSpec, VocalsSpec
 
     af = tuple(FileSpec(n, f"{base}/aligner/{n}", sha(b), len(b)) for n, b in aligner_files.items())
     z = ffmpeg_zip if ffmpeg_zip is not None else b"zip"

@@ -11,12 +11,12 @@ import pytest
 from apphelp import make_manifest
 
 tk = pytest.importorskip("tkinter")
-from kugiri.app import dropping as DR  # noqa: E402
-from kugiri.app import gui, store  # noqa: E402
-from kugiri.app import guidelines as GL  # noqa: E402
-from kugiri.app import lyrics as LY  # noqa: E402
-from kugiri.app import worker as W  # noqa: E402
-from kugiri.app.errors import UserError  # noqa: E402
+from uika.app import dropping as DR  # noqa: E402
+from uika.app import gui, store  # noqa: E402
+from uika.app import guidelines as GL  # noqa: E402
+from uika.app import lyrics as LY  # noqa: E402
+from uika.app import worker as W  # noqa: E402
+from uika.app.errors import UserError  # noqa: E402
 
 
 @pytest.fixture(scope="module")
@@ -44,8 +44,8 @@ def _free_tk_objects():
 
 def build(root, home, monkeypatch):
     """A fresh window (no downloads) in the shared root; ``close`` removes it again."""
-    monkeypatch.setattr(gui.KugiriApp, "begin", lambda self, clean=False: self._after_setup())
-    a = gui.KugiriApp(root, home, make_manifest("http://127.0.0.1:1", {"config.json": b"{}"}, b"zip"))
+    monkeypatch.setattr(gui.UikaApp, "begin", lambda self, clean=False: self._after_setup())
+    a = gui.UikaApp(root, home, make_manifest("http://127.0.0.1:1", {"config.json": b"{}"}, b"zip"))
     return a
 
 
@@ -93,7 +93,7 @@ def test_the_window_works_without_tkdnd(root, tmp_path, monkeypatch, caplog):
     import sys
 
     monkeypatch.setitem(sys.modules, "tkinterdnd2", None)  # "import tkinterdnd2" fails
-    with caplog.at_level("INFO", logger="kugiri.app"):
+    with caplog.at_level("INFO", logger="uika.app"):
         a = build(root, tmp_path / "h", monkeypatch)
     try:
         assert not a.dnd and a.mode == "idle" and "drag" not in a.intro.cget("text").lower()
@@ -538,7 +538,7 @@ def test_try_harder_asks_for_its_download_and_can_be_skipped(app, monkeypatch):
 
     started = []
     app.manifest = replace(app.manifest, vocals=make_manifest("http://127.0.0.1:1", {}, vocals=b"voc").vocals)
-    monkeypatch.setattr("kugiri.config.DATA_DIR", app.tmp / "nodata")
+    monkeypatch.setattr("uika.config.DATA_DIR", app.tmp / "nodata")
     monkeypatch.setattr(app, "begin", lambda clean=False: started.append(app.settings.wants_harder()))
 
     def use(change):
@@ -570,7 +570,7 @@ def test_try_harder_asks_for_its_download_and_can_be_skipped(app, monkeypatch):
 
 
 def test_try_harder_follows_the_graphics_card_until_the_user_chooses(app, monkeypatch):
-    monkeypatch.setattr("kugiri.app.gpu.fast_gpu", lambda: True)
+    monkeypatch.setattr("uika.app.gpu.fast_gpu", lambda: True)
     app._save_settings()
     assert app.harder_var.get() is True and store.load_settings(app.home).harder == "auto"
     device = app.device_var.get()

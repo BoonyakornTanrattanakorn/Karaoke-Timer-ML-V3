@@ -3,7 +3,7 @@
 import numpy as np
 import pytest
 
-from kugiri.align import nextfire as nf
+from uika.align import nextfire as nf
 
 
 def local_model(x):  # strictly local "model": frame j depends only on samples [320 j, 320 j + 400)
@@ -45,7 +45,7 @@ def test_align_song_hands_the_callback_to_the_emitter_loop(tmp_path):
 
 
 def test_adapter_passes_the_callbacks_on(monkeypatch):
-    from kugiri.output import adapter
+    from uika.output import adapter
 
     got = {}
 
@@ -63,10 +63,10 @@ def test_stage_b_reports_batches_and_changes_nothing(monkeypatch):
     torch = pytest.importorskip("torch")
     from test_joint import fake_song
 
-    from kugiri.joint import data as D
-    from kugiri.joint import infer as I
-    from kugiri.joint import train as T
-    from kugiri.joint.model import JointModel
+    from uika.joint import data as D
+    from uika.joint import infer as I
+    from uika.joint import train as T
+    from uika.joint.model import JointModel
 
     torch.manual_seed(0)
     song = fake_song("p", n=240, seconds=400.0)

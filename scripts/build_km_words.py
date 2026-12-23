@@ -1,10 +1,10 @@
-"""Word statistics of the Karaoke Mugen lyrics -> ``src/kugiri/output/km_words.tsv``.
+"""Word statistics of the Karaoke Mugen lyrics -> ``src/uika/output/km_words.tsv``.
 
     python scripts/build_km_words.py --kmbase data/karaokebase --list data/ja_ass.txt
 
 Counts single words of the hand-timed Japanese songs, nothing longer: how often an English word (in CAPITALS there) is
-used and where it is cut, and how often a lower-case Japanese word is used. Used by ``kugiri.output.english`` and
-``kugiri.app.guidelines``. The lyrics are CC BY-SA 4.0 (Karaoke Mugen contributors), so the word list is too.
+used and where it is cut, and how often a lower-case Japanese word is used. Used by ``uika.output.english`` and
+``uika.app.guidelines``. The lyrics are CC BY-SA 4.0 (Karaoke Mugen contributors), so the word list is too.
 """
 
 from __future__ import annotations
@@ -39,7 +39,7 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--kmbase", type=Path, default=Path("data/karaokebase"))
     ap.add_argument("--list", type=Path, default=Path("data/ja_ass.txt"), help="the .ass files, one path per line")
-    ap.add_argument("--out", type=Path, default=Path("src/kugiri/output/km_words.tsv"))
+    ap.add_argument("--out", type=Path, default=Path("src/uika/output/km_words.tsv"))
     ap.add_argument("--min-english", type=int, default=2)
     ap.add_argument("--min-japanese", type=int, default=10)
     a = ap.parse_args()

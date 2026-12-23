@@ -3,7 +3,7 @@ from __future__ import annotations
 import numpy as np
 from asshelp import gen_song, make_ass, shift_jitter
 
-from kugiri.data.pairs import (
+from uika.data.pairs import (
     candidate_pairs,
     classify_pair,
     kara_tokens,
@@ -13,7 +13,7 @@ from kugiri.data.pairs import (
     select_fetch_pairs,
     summarise_errors,
 )
-from kugiri.eval.metrics import score_song
+from uika.eval.metrics import score_song
 
 TAGS = {"t-full": "Full", "t-short": "Short", "t-off": "Off Vocal", "t-cover": "Cover", "t-alt": "Alternative"}
 
@@ -137,7 +137,7 @@ def test_speed_drift_is_rejected(tmp_path):
 
 
 def test_empty_and_tiny_karas():
-    from kugiri.data.pairs import KaraTokens
+    from uika.data.pairs import KaraTokens
     e = KaraTokens([], np.zeros(0), np.zeros(0, bool), np.zeros(0, int), 0)
     m = match_pair(e, e)
     assert m["n_chain"] == 0 and m["n_matched_lines"] == 0 and np.isnan(m["offset_ms"])

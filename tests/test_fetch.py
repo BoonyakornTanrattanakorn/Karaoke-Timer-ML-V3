@@ -1,4 +1,4 @@
-"""Unit tests for kugiri.data.fetch. No network unless KUGIRI_NET_TESTS=1."""
+"""Unit tests for uika.data.fetch. No network unless UIKA_NET_TESTS=1."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 from requests.structures import CaseInsensitiveDict
 
-from kugiri.data import fetch as F
+from uika.data import fetch as F
 
 PAYLOAD = bytes(range(256)) * 400  # 102,400 bytes
 URL = "https://example.invalid/downloads/medias/x.mp4"
@@ -597,7 +597,7 @@ def test_extract_flac_keeps_rate_and_downmixes(tmp_path):
 
 
 # ------------------------------------------------------------------------------ real network
-@pytest.mark.skipif(os.environ.get("KUGIRI_NET_TESTS") != "1", reason="set KUGIRI_NET_TESTS=1")
+@pytest.mark.skipif(os.environ.get("UIKA_NET_TESTS") != "1", reason="set UIKA_NET_TESTS=1")
 def test_real_head_kara_moe():
     import requests
 

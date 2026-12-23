@@ -8,13 +8,13 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from kugiri.align.common import AlignResult, LineInfo, SylHyp
-from kugiri.app import worker as W
-from kugiri.app.errors import UserError
-from kugiri.output import adapter
-from kugiri.output import retime as R
-from kugiri.output import syllabify as SY
-from kugiri.output import time_song as TS
+from uika.align.common import AlignResult, LineInfo, SylHyp
+from uika.app import worker as W
+from uika.app.errors import UserError
+from uika.output import adapter
+from uika.output import retime as R
+from uika.output import syllabify as SY
+from uika.output import time_song as TS
 
 LYRICS = ["ki mi no", "sa ku ra", "ha na bi"]
 
@@ -83,7 +83,7 @@ def test_shown_times_read_back():
 
 def test_the_model_inputs_are_kept_and_used_again(monkeypatch, song):
     """time_song keeps what the joint model needs; the audio is not opened a second time."""
-    from kugiri.joint import infer as J
+    from uika.joint import infer as J
 
     monkeypatch.setattr(J, "refine", lambda m, ck, lines, res, em, mel, hidden, device, progress=None: (mel, hidden))
     sa = replace(song.inputs, mel="mel", hidden="hid")
@@ -186,7 +186,7 @@ def root():
 def dialog(root, song):
     import gc
 
-    from kugiri.app.fixlines import FixDialog
+    from uika.app.fixlines import FixDialog
 
     d = FixDialog(root, R.line_rows(song), FakePlayer())
     root.update()
@@ -233,10 +233,10 @@ def test_the_window_offers_the_fix_and_asks_before_replacing_an_edited_file(root
 
     from apphelp import make_manifest
 
-    from kugiri.app import gui
+    from uika.app import gui
 
-    monkeypatch.setattr(gui.KugiriApp, "begin", lambda self, clean=False: self._after_setup())
-    a = gui.KugiriApp(root, tmp_path / "home", make_manifest("http://127.0.0.1:1", {"config.json": b"{}"}, b"zip"))
+    monkeypatch.setattr(gui.UikaApp, "begin", lambda self, clean=False: self._after_setup())
+    a = gui.UikaApp(root, tmp_path / "home", make_manifest("http://127.0.0.1:1", {"config.json": b"{}"}, b"zip"))
     try:
         a.engine = engine
         out = engine.last_job.out

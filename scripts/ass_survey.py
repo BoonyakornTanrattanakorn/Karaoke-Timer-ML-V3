@@ -11,9 +11,9 @@ import re
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 
-from kugiri.config import KMBASE_DIR, MANIFEST_DIR
-from kugiri.data.ass import ParsedAss, parse_ass
-from kugiri.data.kmbase import ass_path, build_catalogue
+from uika.config import KMBASE_DIR, MANIFEST_DIR
+from uika.data.ass import ParsedAss, parse_ass
+from uika.data.kmbase import ass_path, build_catalogue
 
 KANA_KANJI = re.compile("[\u3040-\u30ff\u4e00-\u9fff]")
 

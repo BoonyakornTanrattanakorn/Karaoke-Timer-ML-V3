@@ -1,4 +1,4 @@
-"""Stage B (kugiri.refine): classes, windows, features. Synthetic data only."""
+"""Stage B (uika.refine): classes, windows, features. Synthetic data only."""
 
 import json
 
@@ -12,16 +12,16 @@ torch = pytest.importorskip("torch")
 from refine_synth import make_song  # noqa: E402
 from test_eval_run import ASS, KID, make_base  # noqa: E402
 
-from kugiri.align.common import AlignResult, SylHyp, load_result, save_result  # noqa: E402
-from kugiri.data.ass import parse_ass_text  # noqa: E402
-from kugiri.eval.metrics import offset_scored_mask, units_from_lines  # noqa: E402
-from kugiri.refine import classes as C  # noqa: E402
-from kugiri.refine import dataset as D  # noqa: E402
-from kugiri.refine import features as F  # noqa: E402
-from kugiri.refine import infer as I  # noqa: E402
-from kugiri.refine import report as RP  # noqa: E402
-from kugiri.refine.model import Refiner, decode_offsets  # noqa: E402
-from kugiri.refine.train import TrainConfig, train_model, val_errors  # noqa: E402
+from uika.align.common import AlignResult, SylHyp, load_result, save_result  # noqa: E402
+from uika.data.ass import parse_ass_text  # noqa: E402
+from uika.eval.metrics import offset_scored_mask, units_from_lines  # noqa: E402
+from uika.refine import classes as C  # noqa: E402
+from uika.refine import dataset as D  # noqa: E402
+from uika.refine import features as F  # noqa: E402
+from uika.refine import infer as I  # noqa: E402
+from uika.refine import report as RP  # noqa: E402
+from uika.refine.model import Refiner, decode_offsets  # noqa: E402
+from uika.refine.train import TrainConfig, train_model, val_errors  # noqa: E402
 
 
 def test_token_classes():

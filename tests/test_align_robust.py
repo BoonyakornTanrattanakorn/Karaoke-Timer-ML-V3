@@ -1,14 +1,14 @@
-"""Tests for the robust Stage A (kugiri.align.robust / flags / calibrate): synthetic emissions only."""
+"""Tests for the robust Stage A (uika.align.robust / flags / calibrate): synthetic emissions only."""
 
 import json
 
 import numpy as np
 import pytest
 
-from kugiri.align import calibrate, flags
-from kugiri.align import nextfire as nf
-from kugiri.align import robust as rb
-from kugiri.align.common import AlignResult, LineInfo, SylHyp, load_result, save_result
+from uika.align import calibrate, flags
+from uika.align import nextfire as nf
+from uika.align import robust as rb
+from uika.align.common import AlignResult, LineInfo, SylHyp, load_result, save_result
 from test_align_nextfire import BLANK, VOCAB, make_line, synth_emission
 
 
@@ -227,7 +227,7 @@ def test_run_robust_from_cached_emissions_and_reflag(tmp_path):
     import pyarrow.parquet as pq
     from test_eval_run import KID, make_base
 
-    from kugiri.eval import run as R
+    from uika.eval import run as R
 
     base, audio = make_base(tmp_path, with_audio=False)  # no audio needed: emissions are cached
     src = tmp_path / "runs" / "src"

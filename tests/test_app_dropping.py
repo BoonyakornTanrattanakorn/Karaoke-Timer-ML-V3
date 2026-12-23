@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from kugiri.app import dropping as DR
+from uika.app import dropping as DR
 
 
 @pytest.fixture

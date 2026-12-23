@@ -10,10 +10,10 @@ import zipfile
 import pytest
 from apphelp import make_manifest, serve
 
-from kugiri.app import ffmpeg as FF
-from kugiri.app import manifest as MF
-from kugiri.app import provision as PV
-from kugiri.app.errors import Cancelled, UserError
+from uika.app import ffmpeg as FF
+from uika.app import manifest as MF
+from uika.app import provision as PV
+from uika.app.errors import Cancelled, UserError
 
 ALIGNER = {"config.json": b'{"a": 1}', "vocab.json": b'{"x": 0}', "model.safetensors": bytes(range(256)) * 2000}
 
@@ -39,9 +39,9 @@ def isolated(monkeypatch, tmp_path):
     monkeypatch.setenv("HF_HUB_CACHE", str(tmp_path / "no-hf-cache"))
     monkeypatch.setattr(FF, "_check_runs", lambda exe: None)
     monkeypatch.setattr(sys, "platform", "win32")  # the pinned build is a Windows build
-    monkeypatch.delenv("KUGIRI_REFINER", raising=False)
-    monkeypatch.setattr("kugiri.app.download.DEFAULT_PAUSE", 0.0)  # no waiting between retries
-    monkeypatch.setattr("kugiri.app.download.DEFAULT_RETRIES", 1)
+    monkeypatch.delenv("UIKA_REFINER", raising=False)
+    monkeypatch.setattr("uika.app.download.DEFAULT_PAUSE", 0.0)  # no waiting between retries
+    monkeypatch.setattr("uika.app.download.DEFAULT_RETRIES", 1)
 
 
 def fixture_manifest(srv, **kw):

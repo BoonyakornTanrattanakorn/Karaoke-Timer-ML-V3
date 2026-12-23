@@ -7,9 +7,9 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from kugiri.app import worker as W
-from kugiri.app.errors import Cancelled, UserError
-from kugiri.output.ass_writer import OutLine, OutSyl
+from uika.app import worker as W
+from uika.app.errors import Cancelled, UserError
+from uika.output.ass_writer import OutLine, OutSyl
 
 
 class FakeEmitter:
@@ -31,7 +31,7 @@ class FakeEmitter:
 
 def fake_time_song(*, failed=False, error="", song_failed=False, refined=True, notes=(), raise_exc=None,
                    call_emitter=True, steps=()):
-    """Stands in for kugiri.output.time_song.time_song."""
+    """Stands in for uika.output.time_song.time_song."""
     seen = {}
 
     def run(audio, lyrics, *, refine_model=None, device=None, ffmpeg=None, emitter=None, refine_loaded=None, log=print,
@@ -56,8 +56,8 @@ def fake_time_song(*, failed=False, error="", song_failed=False, refined=True, n
 
 @pytest.fixture
 def env(monkeypatch, tmp_path):
-    import kugiri.align.nextfire as nf
-    import kugiri.output.time_song as ts
+    import uika.align.nextfire as nf
+    import uika.output.time_song as ts
 
     FakeEmitter.made = 0
     monkeypatch.setattr(nf, "NextFireEmitter", FakeEmitter)
@@ -331,7 +331,7 @@ def test_engine_logs_device_models_stage_times_and_the_result(env):
 
 
 def test_the_job_properties_end_up_in_the_file_and_the_title_defaults_to_the_song(env):
-    from kugiri.output.ass_writer import ScriptProps
+    from uika.output.ass_writer import ScriptProps
 
     env.use(fake_time_song())
     run_all(W.Engine(), env.job)
@@ -350,10 +350,10 @@ def test_log_handler_only_queues_records_and_ignores_the_windows_own_logger():
     import logging
 
     posted = []
-    log = logging.getLogger("kugiri.output.demo")
-    old = logging.getLogger("kugiri").level
+    log = logging.getLogger("uika.output.demo")
+    old = logging.getLogger("uika").level
     with W.capture_logs(posted.append):
-        assert logging.getLogger("kugiri").isEnabledFor(logging.INFO)  # even if nothing configured logging
+        assert logging.getLogger("uika").isEnabledFor(logging.INFO)  # even if nothing configured logging
         log.info("hello %s", "world")
         log.warning("careful")
         try:
@@ -361,10 +361,10 @@ def test_log_handler_only_queues_records_and_ignores_the_windows_own_logger():
         except ZeroDivisionError:
             log.exception("broke")
         log.debug("too detailed")
-        logging.getLogger("kugiri.app").error("the window's own")  # what the window writes to its file
+        logging.getLogger("uika.app").error("the window's own")  # what the window writes to its file
         logging.getLogger("other.library").warning("not ours")
     log.info("after")  # handler removed
-    assert logging.getLogger("kugiri").level == old and not logging.getLogger("kugiri").handlers
+    assert logging.getLogger("uika").level == old and not logging.getLogger("uika").handlers
     assert [m["text"] for m in posted][:2] == ["output.demo: hello world", "output.demo: careful"]
     assert [m["level"] for m in posted] == ["info", "warning", "error"]
     assert "ZeroDivisionError" in posted[2]["text"] and "Traceback" in posted[2]["text"]  # the full traceback
@@ -375,7 +375,7 @@ def test_records_from_other_threads_arrive_on_the_queue(env):
     import logging
 
     def fake(*a, **kw):
-        t = threading.Thread(target=lambda: logging.getLogger("kugiri.align.demo").warning("from a thread"))
+        t = threading.Thread(target=lambda: logging.getLogger("uika.align.demo").warning("from a thread"))
         t.start()
         t.join()
         return fake_time_song()(*a, **kw)
@@ -412,6 +412,6 @@ def test_km_rules_are_passed_on_and_what_they_did_is_logged(env):
 
 
 def test_nothing_to_report_is_not_logged():
-    from kugiri.output.ass_writer import WriteOptions
+    from uika.output.ass_writer import WriteOptions
 
     assert W.guide_summary([OutLine([OutSyl("a", 0, 500)])], 0, WriteOptions()) == ""

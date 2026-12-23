@@ -1,4 +1,4 @@
-"""Stage B (kugiri.refine): network, decoding, post-processing, training. Synthetic data only."""
+"""Stage B (uika.refine): network, decoding, post-processing, training. Synthetic data only."""
 
 import json
 
@@ -12,17 +12,17 @@ torch = pytest.importorskip("torch")
 from refine_synth import make_song  # noqa: E402
 from test_eval_run import ASS, KID, make_base  # noqa: E402
 
-from kugiri.align.common import AlignResult, SylHyp, load_result, save_result  # noqa: E402
-from kugiri.data.ass import parse_ass_text  # noqa: E402
-from kugiri.eval.metrics import offset_scored_mask, units_from_lines  # noqa: E402
-from kugiri.refine import classes as C  # noqa: E402
-from kugiri.refine import dataset as D  # noqa: E402
-from kugiri.refine import features as F  # noqa: E402
-from kugiri.refine import infer as I  # noqa: E402
-from kugiri.refine import report as RP  # noqa: E402
-from kugiri.refine.dataset import N_SCALARS  # noqa: E402
-from kugiri.refine.model import Refiner, decode_offsets  # noqa: E402
-from kugiri.refine.train import TrainConfig, train_model, val_errors  # noqa: E402
+from uika.align.common import AlignResult, SylHyp, load_result, save_result  # noqa: E402
+from uika.data.ass import parse_ass_text  # noqa: E402
+from uika.eval.metrics import offset_scored_mask, units_from_lines  # noqa: E402
+from uika.refine import classes as C  # noqa: E402
+from uika.refine import dataset as D  # noqa: E402
+from uika.refine import features as F  # noqa: E402
+from uika.refine import infer as I  # noqa: E402
+from uika.refine import report as RP  # noqa: E402
+from uika.refine.dataset import N_SCALARS  # noqa: E402
+from uika.refine.model import Refiner, decode_offsets  # noqa: E402
+from uika.refine.train import TrainConfig, train_model, val_errors  # noqa: E402
 
 
 def test_model_forward_and_decode():
@@ -113,7 +113,7 @@ def test_training_learns_to_beat_stage_a_on_synthetic_data(tmp_path):
 
 
 def test_tune_inference_picks_a_valid_setting(tmp_path):
-    from kugiri.refine.train import tune_inference
+    from uika.refine.train import tune_inference
 
     tr = [make_song(s, kid=f"s{s}", n_lines=6)[0] for s in range(4)]
     va = [make_song(50, kid="v", n_lines=6)[0]]
@@ -189,7 +189,7 @@ def test_boundaries_to_times_unpredicted_ends_keep_stage_a_and_inner_clip():
 
 
 def test_end_model_training_beats_stage_a_line_ends_and_tunes(tmp_path):
-    from kugiri.refine.train import tune_end
+    from uika.refine.train import tune_end
 
     tr = [make_song(s, kid=f"s{s}", n_lines=8, gap_hint=False)[0] for s in range(8)]
     va = [make_song(100 + s, kid=f"v{s}", n_lines=8, gap_hint=False)[0] for s in range(2)]
@@ -221,7 +221,7 @@ def test_refine_song_with_end_model_uses_it_for_its_kinds():
 
 
 def test_seed_ensemble_averages_distributions_and_roundtrips(tmp_path):
-    from kugiri.refine.model import Ensemble
+    from uika.refine.model import Ensemble
 
     tr = [make_song(s, kid=f"s{s}", n_lines=6, gap_hint=False)[0] for s in range(4)]
     va = [make_song(60, kid="v", n_lines=6, gap_hint=False)[0]]

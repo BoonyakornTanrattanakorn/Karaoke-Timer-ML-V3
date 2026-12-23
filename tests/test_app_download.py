@@ -6,8 +6,8 @@ from pathlib import Path
 import pytest
 from apphelp import serve, sha
 
-from kugiri.app import download as D
-from kugiri.app.errors import Cancelled
+from uika.app import download as D
+from uika.app.errors import Cancelled
 
 DATA = bytes(range(256)) * 4096  # 1 MiB, every byte value
 ARGS = dict(allow_http=True, pause=0.0)
@@ -28,7 +28,7 @@ def test_plain_download_and_atomic_name(tmp_path):
     assert not (tmp_path / "sub" / "a.bin.part").exists()
     assert seen and seen[-1] == (len(DATA), len(DATA))
     assert all(d <= t for d, t in seen)
-    assert srv.requests[0][2].startswith("kugiri")  # generic user agent, nothing personal
+    assert srv.requests[0][2].startswith("uika")  # generic user agent, nothing personal
 
 
 def test_resume_continues_from_the_partial_file(tmp_path):

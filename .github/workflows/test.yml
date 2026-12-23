@@ -29,13 +29,13 @@ jobs:
       # The launcher as a user starts it: installs uv, Python and the program's parts, downloads the models
       - name: Launcher (Linux, macOS)
         if: runner.os != 'Windows'
-        run: sh kugiri.sh --setup-only
+        run: sh uika.sh --setup-only
       - name: The same steps on Windows
         if: runner.os == 'Windows'
         run: |
           pip install uv
           uv sync --frozen --no-dev --extra app
-          .venv/Scripts/python -m kugiri.app --setup-only
+          .venv/Scripts/python -m uika.app --setup-only
 
       - name: Time a synthetic song on the processor
         run: |
@@ -45,7 +45,7 @@ jobs:
 
       - name: Tests
         run: |
-          export PATH="$HOME/.local/share/kugiri/uv:$PATH"
+          export PATH="$HOME/.local/share/uika/uv:$PATH"
           uv sync --frozen --inexact --extra app --extra ml
           if [ "$RUNNER_OS" = Linux ]; then
             sudo apt-get install -y -q xvfb >/dev/null
