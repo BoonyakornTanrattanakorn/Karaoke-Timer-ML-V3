@@ -691,5 +691,16 @@ about 70% at 0.7 to 0.9 s), but timers differ too much. A split from 600 ms on w
 (net +31, -25 to +82), and 95 to 69 on the newer songs. It would also need a second pass of the model: the "u" is then about 30 ms
 off, against about 100 ms or more when the syllable is just halved.
 
-**Seen on the way, not tested:** the opposite case is clearer. Quick "ai", "ei" and "ii" are mostly one syllable in the scripts (below 0.3 s:
-"ai" 80%, "ei" 83%, "ii" 82%), and the app always splits them.
+**Not kept: joining quick "ai", "ei" and "ii".** The app always splits them, while the 6,000 scripts keep over 80% of those shorter than
+0.3 s whole. Tested as the app would do it (`quick.py`): split, time, then join the pairs that turn out short.
+
+| Joined if shorter than | `km_val`: right / wrong | Net (95%) | Newer songs: right / wrong | Net (95%) |
+|---|---:|---:|---:|---:|
+| 0.25 s | 232 / 77 | +155 (+59 to +272) | 39 / 30 | +9 (-32 to +45) |
+| 0.3 s | 311 / 122 | +189 (+69 to +323) | 68 / 57 | +11 (-38 to +54) |
+| 0.4 s | 612 / 369 | +243 (+69 to +430) | 187 / 254 | -67 (-141 to +10) |
+
+It helps on `km_val` but not on newer songs. The choice belongs to the timer, not to the length: of 27 `km_val` songs with at least five
+quick pairs, 13 always keep them whole and 7 always split them. In the hand-corrected song, the 0.3 s limit would have joined
+1 pair the timer joined and 7 they left split; "hanarenaide" is split at the start of the song and whole at the end. A wrong join also
+costs more to repair than a wrong split, since the time of the second vowel is gone. If it is ever wanted, it should be a setting.
