@@ -13,6 +13,7 @@ from apphelp import make_manifest, serve
 from uika.app import ffmpeg as FF
 from uika.app import manifest as MF
 from uika.app import provision as PV
+from uika.app import store
 from uika.app.errors import Cancelled, UserError
 
 ALIGNER = {"config.json": b'{"a": 1}', "vocab.json": b'{"x": 0}', "model.safetensors": bytes(range(256)) * 2000}
@@ -370,3 +371,89 @@ def test_ffmpeg_download_is_windows_only(tmp_path, monkeypatch):
     assert not st.items["ffmpeg"].can_download and "install ffmpeg" in st.items["ffmpeg"].detail
     with pytest.raises(UserError, match="only download ffmpeg for Windows"):
         FF.install_ffmpeg(tmp_path / "home", m.ffmpeg)
+
+
+# ------------------------------------------------------------------ another folder for the models
+
+COMMIT, KEY = "a" * 40, "b" * 16
+MODELS = {f"aligner/{COMMIT}/model.safetensors": b"weights" * 100, f"refiner/{KEY}/model.pt": b"refiner",
+          f"vocals/{KEY}/voice.ckpt.part": b"half"}
+
+
+def fill(root, files):
+    for name, data in files.items():
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).write_bytes(data)
+
+
+def tree(root):
+    return {p.relative_to(root).as_posix(): p.read_bytes() for p in root.rglob("*") if p.is_file()}
+
+
+def test_the_chosen_models_folder_is_where_everything_is_downloaded(tmp_path):
+    home, elsewhere = tmp_path / "home", tmp_path / "elsewhere"
+    store.save_settings(store.Settings(models_dir=str(elsewhere)), home)
+    with serve(FILES) as srv:
+        m = fixture_manifest(srv)
+        st = PV.check_setup(home, m, data_dir=tmp_path / "data")
+        assert PV.first_download(home, st)
+        assert PV.run_setup(home, m, allow_http=True, data_dir=tmp_path / "data").ok
+    assert (elsewhere / "aligner" / m.aligner.revision / "model.safetensors").is_file()
+    assert not (home / "models").exists() and (home / "tools").is_dir()  # ffmpeg stays with the app
+    st = PV.check_setup(home, m, data_dir=tmp_path / "data")
+    assert st.ready and not PV.first_download(home, st)
+
+
+@pytest.mark.parametrize("linked", [True, False])
+def test_models_move_to_another_folder(tmp_path, monkeypatch, linked):
+    if not linked:  # as to another drive: no hard links, copies
+        def no_link(*a):
+            raise OSError("cross-device link")
+        monkeypatch.setattr(PV.os, "link", no_link)
+    old, new = tmp_path / "old", tmp_path / "new"
+    fill(old, MODELS | {"aligner/mine/keep.txt": b"the user's", "notes.txt": b"the user's"})
+    PV.check_writable(new)
+    seen = []
+    files = PV.copy_models(old, new, progress=lambda d, t: seen.append((d, t)))
+    assert tree(new) == MODELS and len(files) == len(MODELS)
+    assert seen[-1][0] == seen[-1][1] == sum(map(len, MODELS.values()))
+    PV.remove_moved(old, files)
+    assert tree(old) == {"aligner/mine/keep.txt": b"the user's", "notes.txt": b"the user's"}
+    assert not (old / "refiner").exists() and tree(new) == MODELS
+
+
+def test_a_move_that_fails_or_is_cancelled_changes_nothing(tmp_path, monkeypatch):
+    old, new = tmp_path / "old", tmp_path / "new"
+    fill(old, MODELS)
+    PV.check_writable(new)
+
+    def no_link(*a):
+        raise OSError("cross-device link")
+
+    monkeypatch.setattr(PV.os, "link", no_link)
+    cancel = threading.Event()
+    with pytest.raises(Cancelled):  # after the first file
+        PV.copy_models(old, new, progress=lambda d, t: cancel.set(), cancel=cancel)
+    assert tree(old) == MODELS and tree(new) == {}
+    real, calls = PV.os.replace, []
+
+    def full(a, b):
+        calls.append(b)
+        if len(calls) == 2:
+            raise OSError("No space left on device")
+        real(a, b)
+
+    monkeypatch.setattr(PV.os, "replace", full)
+    with pytest.raises(UserError, match="stay where they were"):
+        PV.copy_models(old, new)
+    assert tree(old) == MODELS and tree(new) == {}
+
+
+def test_moving_to_the_same_folder_and_a_chosen_model_file(tmp_path):
+    old, new = tmp_path / "old", tmp_path / "new"
+    fill(old, MODELS)
+    assert PV.copy_models(old, old) == [] and tree(old) == MODELS
+    PV.check_writable(new)
+    chosen = old / f"refiner/{KEY}/model.pt"
+    PV.remove_moved(old, PV.copy_models(old, new), keep=str(chosen))
+    assert tree(old) == {f"refiner/{KEY}/model.pt": b"refiner"} and tree(new) == MODELS

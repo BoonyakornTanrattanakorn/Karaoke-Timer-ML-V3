@@ -37,7 +37,8 @@ Or without the installer (steps 2 to 4 are the same for both):
    the program's parts, mostly PyTorch, the AI library. This is a **big download**: about 2.3 GB on Windows, 3.2 GB on
    Linux, 0.3 GB on a Mac. A text window shows the progress; leave it open. On Windows it closes by itself when Uika opens; on Linux and macOS it
    stays open while you use Uika.
-3. Uika's window then downloads its models **once, about 340 MB more**: the listening model (329 MB) and the
+3. Uika's window then downloads its models **once, about 340 MB more** (first pick a **Models folder** if you do not
+   want them in the usual place, then press **Download**): the listening model (329 MB) and the
    fine-timing model (10 MB); with a fast NVIDIA graphics card also the voice separator (141 MB, see "Difficult songs"); on Windows also ffmpeg (109 MB), skipped if you already have it.
    Progress is shown; Cancel keeps what was downloaded, and the next start continues from there.
    After that, Uika works without internet. Keep 10 GB of disk space free on Windows and macOS, and 15 GB on Linux.
@@ -98,7 +99,9 @@ download (141 MB) and 5 to 15 seconds more for such a song on a graphics card; w
 song. It is on at first if your PC has an NVIDIA card with 6 GB or more (GTX 16 / RTX 20 series or newer), and off otherwise. It repairs some lines, not all.
 
 **Your files** are in `%LOCALAPPDATA%\Uika` on Windows and `~/.local/share/uika` on Linux and macOS (set `UIKA_APP_HOME` to use another folder; delete the folder to remove
-everything it downloaded). If something goes wrong the window says what, and details are in `uika-app.log` there.
+everything it downloaded). The models can be in another folder, for example on a bigger drive: **Change…** next to **Models folder**, on the first
+start or later in **Settings…**, which moves what is already downloaded. Delete that folder too when you remove the app. The program's parts stay
+where they are. If something goes wrong the window says what, and details are in `uika-app.log` there.
 
 Without a window (for testing): `python -m uika.app --song S --lyrics L --out O.ass [--device cpu] [--try-harder] [--verbose]
 [--title T] [--timing-by NAME] [--original-script ...] [--synch-point ...] [--updated-by ...] [--update-details ...]`;

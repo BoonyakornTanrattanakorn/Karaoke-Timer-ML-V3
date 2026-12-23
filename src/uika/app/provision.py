@@ -4,7 +4,8 @@ Three things are needed: ffmpeg (skipped when it is on PATH), the Stage A aligne
 pinned revision, skipped when the same revision is already in the Hugging Face cache) and, when ``models.json``
 has a url for it, the Stage B refiner. A fourth, the voice separator, only with "try harder". Everything lands in the
 per-user app folder, each file written under a temporary name and renamed only when complete and verified. Models of
-earlier versions are removed then. After this the app never needs the network.
+earlier versions are removed then. After this the app never needs the network. The models can be kept in a folder of
+the user's choice (:func:`uika.app.store.models_dir`) and moved there later (:func:`copy_models`).
 """
 
 from __future__ import annotations
@@ -13,6 +14,7 @@ import os
 import re
 import shutil
 import sys
+import tempfile
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
@@ -22,8 +24,9 @@ from uika.app import ffmpeg as FF
 from uika.app import refiner as RF
 from uika.app.download import DownloadError, ensure_free_space, human_bytes
 from uika.app.download import download_file
-from uika.app.errors import UserError
+from uika.app.errors import Cancelled, UserError
 from uika.app.manifest import FileSpec, Manifest
+from uika.app.store import MODEL_KINDS, models_dir
 
 ORDER = ("ffmpeg", "refiner", "aligner", "vocals")  # small first: quick feedback, and the big one resumes alone
 LABELS = {"ffmpeg": "ffmpeg (reads your song)", "aligner": "Listening model (finds where words are sung)",
@@ -37,7 +40,7 @@ Progress = Callable[[str, int, int], None]  # item key, bytes done, bytes total 
 
 
 def aligner_dir(home: Path, m: Manifest) -> Path:
-    return home / "models" / "aligner" / m.aligner.revision
+    return models_dir(home) / "aligner" / m.aligner.revision
 
 
 def hf_hub_cache() -> Path:
@@ -72,7 +75,7 @@ def aligner_ready_dir(home: Path, m: Manifest) -> Path | None:
 
 def vocals_dir(home: Path, m: Manifest) -> Path:
     assert m.vocals and m.vocals.file.sha256
-    return home / "models" / "vocals" / m.vocals.file.sha256[:16]
+    return models_dir(home) / "vocals" / m.vocals.file.sha256[:16]
 
 
 def vocals_file(home: Path, m: Manifest, data_dir: Path | None = None) -> Path | None:
@@ -274,13 +277,113 @@ def remove_old_models(home: Path, m: Manifest, explicit_refiner: str = "") -> li
         keep.add(vocals_dir(home, m))
     chosen = Path(explicit_refiner).expanduser().resolve() if explicit_refiner else None
     gone = []
-    for kind, digits in (("aligner", 40), ("refiner", 16), ("vocals", 16)):
-        for d in (home / "models" / kind).glob("*"):
-            ours = re.fullmatch(rf"[0-9a-f]{{{digits}}}", d.name) and d.is_dir() and not d.is_symlink()
-            if ours and d not in keep and not (chosen and chosen.is_relative_to(d.resolve())):
-                shutil.rmtree(d, ignore_errors=True)
-                gone.append(d)
+    for d in _own_folders(models_dir(home)):
+        if d not in keep and not (chosen and chosen.is_relative_to(d.resolve())):
+            shutil.rmtree(d, ignore_errors=True)
+            gone.append(d)
     return gone
+
+
+def _own_folders(root: Path) -> list[Path]:
+    """The folders the app itself made in a models folder (named by a commit or a checksum). Nothing else in there is
+    ever moved or deleted: the folder can be one the user chose."""
+    return [d for kind, digits in zip(MODEL_KINDS, (40, 16, 16)) for d in (root / kind).glob("*")
+            if re.fullmatch(rf"[0-9a-f]{{{digits}}}", d.name) and d.is_dir() and not d.is_symlink()]
+
+
+# --------------------------------------------------------------------------------------
+# Another folder for the models
+# --------------------------------------------------------------------------------------
+
+
+def model_files(root: Path) -> list[Path]:
+    """The downloaded model files in ``root``, half-downloaded ones included."""
+    return [p for d in _own_folders(root) for p in sorted(d.rglob("*")) if p.is_file()]
+
+
+def first_download(home: Path, st: SetupStatus) -> bool:
+    """Models are needed and none was ever downloaded to the models folder: time to ask where they should go."""
+    return any(i.key != "ffmpeg" for i in st.missing) and not model_files(models_dir(home))
+
+
+def check_writable(folder: Path) -> None:
+    """Make ``folder`` and write a file in it, or raise :class:`OSError`."""
+    folder.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryFile(dir=folder):
+        pass
+
+
+def _same(a: Path, b: Path) -> bool:
+    try:
+        return os.path.samefile(a, b)
+    except OSError:
+        return False
+
+
+def copy_models(old: Path, new: Path, *, progress: Callable[[int, int], None] | None = None,
+                cancel: threading.Event | None = None) -> list[Path]:
+    """Put the downloaded models of ``old`` into ``new`` as well: linked on the same drive (instant, no extra space),
+    else copied. Returns the files of ``old`` that are now in ``new`` too; remove them with :func:`remove_moved` once
+    the setting points to ``new``. On a failure or Cancel, what was put in ``new`` is taken out again."""
+    if _same(old, new):
+        return []
+    files = [f for f in model_files(old) if not _same(f.parent.parent, new / f.parent.parent.relative_to(old))]
+    made: list[Path] = []
+    tmp: Path | None = None
+    try:
+        total, done = sum(f.stat().st_size for f in files), 0
+        if files and os.stat(old).st_dev != os.stat(new).st_dev:
+            ensure_free_space(new, total, what="the models")
+        for f in files:
+            dest, size = new / f.relative_to(old), f.stat().st_size
+            if not (dest.is_file() and dest.stat().st_size == size):
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                tmp = dest.with_name(dest.name + ".moving")
+                tmp.unlink(missing_ok=True)
+                try:
+                    os.link(f, tmp)
+                except OSError:
+                    with open(f, "rb") as src, open(tmp, "wb") as out:
+                        copied = done
+                        while chunk := src.read(4 * 1024 * 1024):
+                            if cancel is not None and cancel.is_set():
+                                raise Cancelled()
+                            out.write(chunk)
+                            copied += len(chunk)
+                            if progress:
+                                progress(copied, total)
+                os.replace(tmp, dest)
+                made.append(dest)
+            done += size
+            if progress:
+                progress(done, total)
+    except (OSError, DownloadError, Cancelled) as e:
+        for p in ([tmp] if tmp else []) + made:
+            try:
+                p.unlink(missing_ok=True)
+            except OSError:
+                pass
+        if isinstance(e, Cancelled):
+            raise
+        raise UserError(f"The models could not be moved, so they stay where they were. {e}", "disk") from e
+    return files
+
+
+def remove_moved(old: Path, files: list[Path], keep: str = "") -> None:
+    """Delete what :func:`copy_models` returned, and the folders that are empty then. ``keep``: the model file the user
+    chose, which stays where they pointed to. A file that is in use stays too."""
+    chosen = Path(keep).expanduser() if keep else None
+    for f in files:
+        if chosen is None or not _same(f, chosen):
+            try:
+                f.unlink()
+            except OSError:
+                pass
+    for d in _own_folders(old) + [old / kind for kind in MODEL_KINDS]:
+        try:
+            d.rmdir()  # only if empty
+        except OSError:
+            pass
 
 
 def clean_partial(home: Path, m: Manifest, keys: tuple[str, ...] = ORDER) -> None:

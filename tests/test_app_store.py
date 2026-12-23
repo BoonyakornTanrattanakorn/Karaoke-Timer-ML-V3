@@ -71,3 +71,21 @@ def test_models_and_settings_of_the_old_name_are_taken_over(tmp_path, monkeypatc
     store.adopt_old_home(home)
     assert (home / "models" / "aligner").is_dir() and not (old / "models").exists()
     assert (home / "settings.json").read_text(encoding="utf-8") == "new"  # what is already there stays
+
+
+def test_the_models_folder_is_in_the_app_folder_until_the_user_chooses(tmp_path):
+    assert store.models_dir(tmp_path) == tmp_path / "models"
+    store.save_settings(store.Settings(models_dir=str(tmp_path / "elsewhere")), tmp_path)
+    assert store.models_dir(tmp_path) == tmp_path / "elsewhere"
+
+
+def test_a_folder_with_other_things_in_it_gets_a_folder_of_its_own(tmp_path):
+    assert store.models_folder_for(tmp_path / "not there yet") == tmp_path / "not there yet"
+    assert store.models_folder_for(tmp_path) == tmp_path  # empty
+    (tmp_path / "aligner").mkdir()
+    assert store.models_folder_for(tmp_path) == tmp_path  # only models
+    (tmp_path / "holiday.jpg").write_bytes(b"x")
+    assert store.models_folder_for(tmp_path) == tmp_path / store.MODELS_DIR_NAME
+    (tmp_path / store.MODELS_DIR_NAME).mkdir()
+    (tmp_path / store.MODELS_DIR_NAME / "note.txt").write_text("x")
+    assert store.models_folder_for(tmp_path / store.MODELS_DIR_NAME) == tmp_path / store.MODELS_DIR_NAME

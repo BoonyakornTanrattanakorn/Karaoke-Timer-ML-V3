@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from uika.app.manifest import FileSpec, RefinerSpec
+from uika.app.store import models_dir
 
 ENV_REFINER = "UIKA_REFINER"
 
@@ -28,7 +29,7 @@ class RefinerChoice:
 
 
 def refiner_dir(home: Path, spec: RefinerSpec) -> Path:
-    return home / "models" / "refiner" / (spec.key or "unpublished")
+    return models_dir(home) / "refiner" / (spec.key or "unpublished")
 
 
 def downloaded_refiner(home: Path, spec: RefinerSpec) -> Path | None:

@@ -44,7 +44,7 @@ def _free_tk_objects():
 
 def build(root, home, monkeypatch):
     """A fresh window (no downloads) in the shared root; ``close`` removes it again."""
-    monkeypatch.setattr(gui.UikaApp, "begin", lambda self, clean=False: self._after_setup())
+    monkeypatch.setattr(gui.UikaApp, "begin", lambda self, clean=False, download=None: self._after_setup())
     a = gui.UikaApp(root, home, make_manifest("http://127.0.0.1:1", {"config.json": b"{}"}, b"zip"))
     return a
 
@@ -539,7 +539,7 @@ def test_try_harder_asks_for_its_download_and_can_be_skipped(app, monkeypatch):
     started = []
     app.manifest = replace(app.manifest, vocals=make_manifest("http://127.0.0.1:1", {}, vocals=b"voc").vocals)
     monkeypatch.setattr("uika.config.DATA_DIR", app.tmp / "nodata")
-    monkeypatch.setattr(app, "begin", lambda clean=False: started.append(app.settings.wants_harder()))
+    monkeypatch.setattr(app, "begin", lambda clean=False, download=None: started.append(app.settings.wants_harder()))
 
     def use(change):
         def wait(dlg):
@@ -596,3 +596,52 @@ def test_no_try_harder_option_without_a_separator_in_the_manifest(app, monkeypat
     finally:
         app.root.withdraw()
     assert seen == [None]
+
+
+def test_nothing_is_downloaded_before_the_folder_could_be_chosen(root, tmp_path, monkeypatch):
+    begin = gui.UikaApp.begin
+    a = build(root, tmp_path / "home", monkeypatch)
+    try:
+        started = []
+        monkeypatch.setattr(a.bg, "start", lambda *args, **kw: started.append(kw.get("name")))
+        begin(a)
+        assert a.mode == "setup" and started == [] and a.btn_setup_download.winfo_manager()
+        assert "press Download" in a.setup_intro.cget("text") and "disabled" not in a.btn_setup_folder.state()
+        monkeypatch.setattr(a, "begin", lambda *args, **kw: begin(a, *args, **kw))
+        monkeypatch.setattr(gui.filedialog, "askdirectory", lambda **kw: str(tmp_path / "big drive"))
+        a.choose_models_dir()
+        assert a.models_var.get() == str(tmp_path / "big drive") and started == []
+        assert store.load_settings(a.home).models_dir == str(tmp_path / "big drive")
+        a.btn_setup_download.invoke()
+        assert started == ["uika-setup"] and "disabled" in a.btn_setup_folder.state()
+        assert not a.btn_setup_download.winfo_manager()
+    finally:
+        close(a)
+
+
+def test_changing_the_models_folder_moves_what_is_downloaded(app, monkeypatch):
+    class Moved:  # the dialog without a window: a hidden one never becomes visible
+        def __init__(self, parent, old, new, px):
+            self.files, self.error = gui.PV.copy_models(old, new), ""
+
+    monkeypatch.setattr(gui, "MoveDialog", Moved)
+    monkeypatch.setattr(app.root, "wait_window", lambda dlg: None)
+    old, new = app.home / "models", app.tmp / "new place"
+    name = Path("refiner") / ("b" * 16) / "model.pt"
+    (old / name).parent.mkdir(parents=True)
+    (old / name).write_bytes(b"weights")
+    app.set_models_dir(new)
+    assert (new / name).read_bytes() == b"weights" and not (old / name).exists()
+    assert store.models_dir(app.home) == new and app.models_var.get() == str(new)
+    app.default_models_dir()
+    assert (old / name).is_file() and not (new / name).exists()
+    assert store.load_settings(app.home).models_dir == "" and app.models_var.get() == str(old)
+
+
+def test_a_folder_that_cannot_be_written_is_refused(app, monkeypatch):
+    shown = []
+    monkeypatch.setattr(gui.messagebox, "showerror", lambda title, text, **kw: shown.append(text))
+    blocker = app.tmp / "a file"
+    blocker.write_text("x")
+    app.set_models_dir(blocker / "models")
+    assert shown and "cannot write" in shown[0] and store.load_settings(app.home).models_dir == ""

@@ -603,13 +603,59 @@ class PropertiesDialog(tk.Toplevel):
         self.entries["title"].focus_set()
 
 
+class MoveDialog(tk.Toplevel):
+    """Progress of moving the models to another folder. After it closed: ``files``, to remove from the old folder, or
+    None if nothing was moved, with ``error`` saying why (empty after Cancel)."""
+
+    def __init__(self, parent: tk.Misc, old: Path, new: Path, px=lambda n: n):
+        super().__init__(parent)
+        self.title("Moving the models")
+        self.transient(parent)
+        self.resizable(False, False)
+        self.files: list[Path] | None = None
+        self.error = ""
+        self.job = Background()
+        body = ttk.Frame(self, padding=(px(16), px(14), px(16), px(12)))
+        body.pack(fill="both", expand=True)
+        ttk.Label(body, text=f"Moving the models to\n{new}", wraplength=px(440), justify="left").pack(anchor="w")
+        self.bar = ttk.Progressbar(body, maximum=1000, length=px(440))
+        self.bar.pack(fill="x", pady=(px(10), px(10)))
+        self.cancel_btn = ttk.Button(body, text="Cancel", command=self.job.cancel.set)
+        self.cancel_btn.pack(side="right")
+        self.bind("<Escape>", lambda e: self.job.cancel.set())
+        self.protocol("WM_DELETE_WINDOW", self.job.cancel.set)
+        self.wait_visibility()
+        self.grab_set()
+
+        def work(post, cancel):
+            return PV.copy_models(old, new, cancel=cancel,
+                                  progress=lambda done, total: post(Msg("progress", {"done": done, "total": total})))
+
+        self.job.start(work, name="uika-move")
+        self.after(50, self._poll)
+
+    def _poll(self) -> None:
+        for m in self.job.drain():
+            if m.kind == "progress":
+                self.bar.configure(value=int(1000 * m["done"] / m["total"]) if m["total"] else 0)
+                continue
+            if m.kind == "done":
+                self.files = m["result"]
+            elif m.kind == "failed":
+                self.error = str(m["error"])
+            self.destroy()
+            return
+        self.after(50, self._poll)
+
+
 class SettingsDialog(tk.Toplevel):
-    """Where the work runs, which fine-timing model file to use and whether to follow the Karaoke Mugen guidelines.
-    Edits the window's own variables."""
+    """Where the work runs, which fine-timing model file to use, whether to follow the Karaoke Mugen guidelines and
+    where the downloaded models are kept. Edits the window's own variables."""
 
     def __init__(self, parent: tk.Misc, device_var: tk.StringVar, refiner_var: tk.StringVar, bg: str, px=lambda n: n,
                  on_device=None, on_choose=None, on_auto=None, km_var: tk.BooleanVar | None = None, on_km=None,
-                 harder_var: tk.BooleanVar | None = None, harder_text: str = ""):
+                 harder_var: tk.BooleanVar | None = None, harder_text: str = "",
+                 models_var: tk.StringVar | None = None, on_models=None, on_default_models=None):
         super().__init__(parent)
         self.title("Settings")
         self.transient(parent)
@@ -652,6 +698,18 @@ class SettingsDialog(tk.Toplevel):
             self.harder_check.grid(row=6, column=1, columnspan=2, sticky="w", padx=px(10), pady=(px(8), 0))
             ttk.Label(body, text=harder_text, style="Muted.TLabel", wraplength=px(500), justify="left").grid(
                 row=7, column=1, columnspan=2, sticky="w", padx=px(10))
+        self.models_entry = None
+        if models_var is not None:
+            ttk.Label(body, text="Models folder:", font=F(10, True)).grid(row=8, column=0, sticky="w", pady=(px(10), 0))
+            self.models_entry = ttk.Entry(body, textvariable=models_var, state="readonly")
+            self.models_entry.grid(row=8, column=1, sticky="ew", padx=px(10), pady=(px(10), 0))
+            mb = ttk.Frame(body)
+            mb.grid(row=8, column=2, pady=(px(10), 0))
+            ttk.Button(mb, text="Change…", command=on_models).pack(side="left")
+            ttk.Button(mb, text="Default", command=on_default_models).pack(side="left", padx=(px(4), 0))
+            ttk.Label(body, text="Where the downloaded models are kept. Changing it moves them there.",
+                      style="Muted.TLabel", wraplength=px(500), justify="left").grid(
+                row=9, column=1, columnspan=2, sticky="w", padx=px(10))
         foot = ttk.Frame(self, padding=(px(16), px(4), px(16), px(12)))
         foot.pack(fill="x")
         ttk.Button(foot, text="Close", command=self.destroy, default="active").pack(side="right")
@@ -700,6 +758,7 @@ class UikaApp:
         self.main_page = ttk.Frame(root, padding=self.px(12))
         self.main_page.bind("<Configure>", lambda e: self._rewrap(e.width))
         self.setup_page.bind("<Configure>", lambda e: self._rewrap(e.width))
+        self.models_var = tk.StringVar(value=str(store.models_dir(self.home)))
         self._build_setup_page()
         self._build_main_page()
         self._setup_dnd()
@@ -782,9 +841,19 @@ class UikaApp:
         ttk.Label(f, text="Setting up Uika", style="Title.TLabel").grid(row=0, column=0, columnspan=3, sticky="w")
         self.setup_intro = self._reg(ttk.Label(f, wraplength=self.px(760), justify="left"))
         self.setup_intro.grid(row=1, column=0, columnspan=3, sticky="w", pady=(self.px(6), self.px(14)))
+        where = ttk.Frame(f)
+        where.grid(row=2, column=0, columnspan=3, sticky="ew", pady=(0, self.px(6)))
+        where.columnconfigure(1, weight=1)
+        ttk.Label(where, text="Models folder", font=F(10, True)).grid(row=0, column=0, sticky="w")
+        self.setup_models = ttk.Entry(where, textvariable=self.models_var, state="readonly")
+        self.setup_models.grid(row=0, column=1, sticky="ew", padx=self.px(8))
+        self.btn_setup_folder = ttk.Button(where, text="Change…", command=self.choose_models_dir)
+        self.btn_setup_folder.grid(row=0, column=2)
+        self.btn_setup_default = ttk.Button(where, text="Default", command=self.default_models_dir)
+        self.btn_setup_default.grid(row=0, column=3, padx=(self.px(4), 0))
         self.setup_rows: dict[str, dict[str, ttk.Widget]] = {}
         for i, key in enumerate(("ffmpeg", "aligner", "refiner", "vocals")):
-            r = 2 + i * 2
+            r = 3 + i * 2
             name = ttk.Label(f, text=PV.LABELS[key], font=F(10, True))
             name.grid(row=r, column=0, sticky="w", pady=(self.px(6), 0))
             state = ttk.Label(f, text="", style="Muted.TLabel")
@@ -793,25 +862,35 @@ class UikaApp:
             bar.grid(row=r + 1, column=0, columnspan=3, sticky="ew", pady=(self.px(2), 0))
             self.setup_rows[key] = {"name": name, "state": state, "bar": bar}
         self.setup_error = self._reg(ttk.Label(f, text="", style="Bad.TLabel", wraplength=self.px(760), justify="left"))
-        self.setup_error.grid(row=10, column=0, columnspan=3, sticky="w", pady=(self.px(14), 0))
+        self.setup_error.grid(row=11, column=0, columnspan=3, sticky="w", pady=(self.px(14), 0))
         btns = ttk.Frame(f)
-        btns.grid(row=11, column=0, columnspan=3, sticky="e", pady=(self.px(14), 0))
+        btns.grid(row=12, column=0, columnspan=3, sticky="e", pady=(self.px(14), 0))
+        self.btn_setup_download = ttk.Button(btns, text="Download", command=lambda: self.begin(download=True),
+                                             default="active")
         self.btn_setup_cancel = ttk.Button(btns, text="Cancel", command=self.cancel)
-        self.btn_setup_retry = ttk.Button(btns, text="Try again (continue download)", command=lambda: self.begin(False))
-        self.btn_setup_clean = ttk.Button(btns, text="Start again from scratch", command=lambda: self.begin(True))
+        self.btn_setup_retry = ttk.Button(btns, text="Try again (continue download)",
+                                          command=lambda: self.begin(download=True))
+        self.btn_setup_clean = ttk.Button(btns, text="Start again from scratch",
+                                          command=lambda: self.begin(True, download=True))
         self.btn_setup_skip = ttk.Button(btns, text="Continue without it", command=self._skip_optional)
         self.btn_setup_quit = ttk.Button(btns, text="Quit", command=self.on_close)
-        for b in (self.btn_setup_cancel, self.btn_setup_retry, self.btn_setup_clean, self.btn_setup_skip, self.btn_setup_quit):
+        for b in (*self._setup_button_row(), self.btn_setup_folder, self.btn_setup_default):
             b.bind("<Return>", lambda e: e.widget.invoke())
-        f.rowconfigure(12, weight=1)
+        f.rowconfigure(13, weight=1)
+
+    def _setup_button_row(self) -> tuple[ttk.Button, ...]:
+        return (self.btn_setup_download, self.btn_setup_cancel, self.btn_setup_retry, self.btn_setup_clean,
+                self.btn_setup_skip, self.btn_setup_quit)
 
     def _setup_buttons(self, *shown: ttk.Button) -> None:
-        for b in (self.btn_setup_cancel, self.btn_setup_retry, self.btn_setup_clean, self.btn_setup_skip, self.btn_setup_quit):
+        for b in self._setup_button_row():
             b.pack_forget()
         for b in shown:
             b.pack(side="left", padx=(self.px(8), 0))
         if shown:
             shown[0].focus_set()
+        for b in (self.btn_setup_folder, self.btn_setup_default):  # not while files are being written there
+            b.state(["disabled"] if self.btn_setup_cancel in shown else ["!disabled"])
 
     def _setup_item_view(self) -> None:
         assert self.status
@@ -838,8 +917,9 @@ class UikaApp:
         self.status = PV.check_setup(self.home, self.manifest, explicit, vocals=self.settings.wants_harder())
         return self.status
 
-    def begin(self, clean: bool = False) -> None:
-        """Look at what is there; open the main page, or download what is missing."""
+    def begin(self, clean: bool = False, download: bool | None = None) -> None:
+        """Look at what is there; open the main page, or download what is missing. ``download``: False waits for the
+        Download button; None does that only before the very first download, when the folder can still be chosen."""
         if clean:
             PV.clean_partial(self.home, self.manifest)
         st = self.refresh_status()
@@ -849,11 +929,18 @@ class UikaApp:
         self.mode = "setup"
         self._show(self.setup_page)
         self.setup_error.configure(text="")
+        if download is None:
+            download = not PV.first_download(self.home, st)
         n = st.download_bytes
         self.setup_intro.configure(text=(
             f"Uika needs to download a few things, once: about {human_bytes(n)} in all. After that it works without "
-            "an internet connection. If the download stops, run Uika again and it continues where it stopped."))
+            "an internet connection. " + ("If the download stops, run Uika again and it continues where it stopped."
+                                          if download else
+                                          "Choose where to keep the models if you like, then press Download.")))
         self._setup_item_view()
+        if not download:
+            self._setup_buttons(self.btn_setup_download, self.btn_setup_skip if st.ready else self.btn_setup_quit)
+            return
         self._setup_buttons(self.btn_setup_cancel)
         explicit = RF.explicit_setting(self.settings.refiner_path)
         harder = self.settings.wants_harder()
@@ -1106,7 +1193,9 @@ class UikaApp:
                              self.choose_refiner, self.reset_refiner, self.km_var, self._save_settings,
                              self.harder_var if v else None,
                              "If Uika is unsure about many lines, it takes the instruments out and listens again to the "
-                             "voice alone. Takes a few seconds with a graphics card; without one, about four times the length of the song." + size)
+                             "voice alone. Takes a few seconds with a graphics card; without one, about four times the length of the song." + size,
+                             self.models_var, self.choose_models_dir, self.default_models_dir)
+        before = store.models_dir(self.home)
         dlg.model_entry.bind("<FocusOut>", self._save_settings)
         self._top, self._dialog_msg, self._drop_boxes["model"] = dlg, dlg.msg, dlg.model_box
         if self.dnd:
@@ -1117,7 +1206,53 @@ class UikaApp:
         self._drop_boxes.pop("model", None)
         self._save_settings()
         if self.settings.wants_harder() and self.manifest.vocals and self.status and self.status.vocals is None:
+            self.begin(download=True)
+        elif store.models_dir(self.home) != before and self.status and not self.status.ready:
             self.begin()
+
+    def choose_models_dir(self) -> None:
+        start = store.models_dir(self.home)
+        while not start.is_dir() and start.parent != start:
+            start = start.parent
+        p = filedialog.askdirectory(parent=self._top, title="Folder for the models", initialdir=str(start))
+        if p:
+            self.set_models_dir(store.models_folder_for(Path(p)))
+
+    def default_models_dir(self) -> None:
+        self.set_models_dir(self.home / "models")
+
+    def set_models_dir(self, new: Path) -> None:
+        """Keep the models in ``new`` from now on; what is downloaded already moves there."""
+        old = store.models_dir(self.home)
+        if new == old:
+            return
+        try:
+            PV.check_writable(new)
+        except OSError as e:
+            messagebox.showerror(TITLE, f"Uika cannot write to this folder:\n{new}\n\n{e}", parent=self._top)
+            return
+        files: list[Path] = []
+        if PV.model_files(old):
+            self.engine.drop_models()  # a loaded model keeps its file open
+            dlg = MoveDialog(self._top, old, new, self.px)
+            self.root.wait_window(dlg)
+            if self._top is not self.root:
+                self._top.grab_set()  # the settings dialog is the modal one again
+            if dlg.files is None:
+                if dlg.error:
+                    messagebox.showerror(TITLE, dlg.error, parent=self._top)
+                return
+            files = dlg.files
+        self.settings = replace(self.settings, models_dir="" if new == self.home / "models" else str(new))
+        store.save_settings(self.settings, self.home)
+        if store.models_dir(self.home) != new:  # the old files are only removed once the choice is kept
+            messagebox.showerror(TITLE, "The choice could not be saved, so the old folder stays in use.", parent=self._top)
+            return
+        PV.remove_moved(old, files, keep=self.settings.refiner_path)
+        self.models_var.set(str(new))
+        log.info("models folder: %s", new)
+        if self.mode == "setup":
+            self.begin(download=False)
 
     def choose_refiner(self) -> None:
         p = filedialog.askopenfilename(parent=self._top, title="Fine-timing model file",

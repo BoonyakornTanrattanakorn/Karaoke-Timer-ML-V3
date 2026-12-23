@@ -10,6 +10,8 @@
                                          (folders of earlier models are removed after a download)
     settings.json
     uika-app.log
+
+The user can have the ``models`` folder somewhere else (setting ``models_dir``); everything else stays.
 """
 
 from __future__ import annotations
@@ -23,6 +25,8 @@ from pathlib import Path
 ENV_HOME = "UIKA_APP_HOME"
 DEVICES = ("auto", "gpu", "cpu")
 HARDER = ("auto", "on", "off")
+MODELS_DIR_NAME = "Uika models"  # made inside a chosen folder that already has other things in it
+MODEL_KINDS = ("aligner", "refiner", "vocals")  # the folders in the models folder
 
 
 def app_home() -> Path:
@@ -70,6 +74,7 @@ class Settings:
     synch_point: str = ""
     updated_by: str = ""
     update_details: str = ""
+    models_dir: str = ""  # where the downloaded models are; "" = "models" in the app's folder
 
     def normalised(self) -> Settings:
         """The same settings with unknown or damaged values replaced by the defaults."""
@@ -128,6 +133,24 @@ def save_settings(s: Settings, home: Path | None = None) -> None:
         os.replace(tmp, p)
     except OSError:
         pass  # a settings file that cannot be written must not stop a song
+
+
+def models_dir(home: Path) -> Path:
+    """Where the downloaded models are kept: the user's choice, else ``models`` in the app's folder."""
+    chosen = load_settings(home).models_dir
+    return Path(chosen) if chosen else home / "models"
+
+
+def models_folder_for(picked: Path) -> Path:
+    """The models folder when the user picks ``picked``: that folder if it is new, empty or holds only models, else a
+    folder of its own inside it (nobody wants ``aligner`` and ``vocals`` among their documents)."""
+    if picked.name == MODELS_DIR_NAME:
+        return picked
+    try:
+        others = any(p.name not in MODEL_KINDS for p in picked.iterdir())
+    except OSError:
+        others = False  # not there yet
+    return picked / MODELS_DIR_NAME if others else picked
 
 
 def log_path(home: Path | None = None) -> Path:
