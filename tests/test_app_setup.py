@@ -55,7 +55,7 @@ FILES = {"/aligner/" + n: b for n, b in ALIGNER.items()} | {"/ff.zip": GOOD_ZIP}
 
 def test_packaged_manifest_is_valid_and_pinned():
     m = MF.load_manifest()
-    assert len(m.aligner.revision) == 40 and m.aligner.repo.startswith("NextFire/")
+    assert len(m.aligner.revision) == 40 and m.aligner.repo == "boonyakorn-tan/kugiri"
     assert {f.name for f in m.aligner.files} >= {"model.safetensors", "config.json", "vocab.json"}
     assert all(f.url.startswith("https://") and len(f.sha256) == 64 and f.size for f in m.aligner.files)
     assert m.ffmpeg.url.startswith("https://") and len(m.ffmpeg.sha256) == 64
@@ -233,11 +233,36 @@ def test_refiner_failure_does_not_block_the_app(tmp_path):
     assert PV.check_setup(home, m).ready
 
 
+# ------------------------------------------------------------------ models of earlier versions
+
+def test_old_models_are_removed_after_a_download_and_nothing_else(tmp_path):
+    home, models = tmp_path / "home", tmp_path / "home" / "models"
+
+    def put(*parts):
+        p = models.joinpath(*parts)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(b"x")
+        return p
+
+    old = [put("aligner", "a" * 40, "model.safetensors"), put("refiner", "b" * 16, "model.pt"), put("vocals", "c" * 16, "v.ckpt")]
+    chosen = put("refiner", "d" * 16, "model.pt")
+    kept = [chosen, put("aligner", "my copy", "model.safetensors"), put("refiner", "notes.txt"), put("other", "e" * 40, "f")]
+    with serve(FILES | {"/refiner/model.pt": b"wrong"}) as srv:  # one download fails: keep everything
+        m = fixture_manifest(srv, refiner_files={"model.pt": b"pt" * 100})
+        assert PV.run_setup(home, m, allow_http=True).errors
+    assert all(p.is_file() for p in old + kept)
+    with serve(FILES) as srv:
+        m = fixture_manifest(srv)
+        assert not PV.run_setup(home, m, explicit_refiner=str(chosen), allow_http=True).errors
+        assert PV.check_setup(home, m).ready
+    assert not any(p.parent.exists() for p in old) and all(p.is_file() for p in kept)
+
+
 # ------------------------------------------------------------------ the voice separator, only with "try harder"
 
 def test_packaged_manifest_pins_the_voice_separator():
     v = MF.load_manifest().vocals
-    assert v and v.file.url.startswith("https://huggingface.co/") and len(v.file.sha256) == 64 and v.file.size > 5e8
+    assert v and v.file.url.startswith("https://huggingface.co/") and len(v.file.sha256) == 64 and v.file.size > 1e8
     assert len(v.file.url.split("/resolve/")[1].split("/")[0]) == 40
     d = json.loads(MF.DEFAULT_PATH.read_text(encoding="utf-8"))
     d["vocals"]["file"].pop("sha256")

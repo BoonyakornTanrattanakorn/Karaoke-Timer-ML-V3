@@ -835,7 +835,7 @@ class KugiriApp:
 
     def refresh_status(self) -> PV.SetupStatus:
         explicit = RF.explicit_setting(self.settings.refiner_path)
-        self.status = PV.check_setup(self.home, self.manifest, explicit, vocals=self.settings.try_harder)
+        self.status = PV.check_setup(self.home, self.manifest, explicit, vocals=self.settings.wants_harder())
         return self.status
 
     def begin(self, clean: bool = False) -> None:
@@ -856,7 +856,7 @@ class KugiriApp:
         self._setup_item_view()
         self._setup_buttons(self.btn_setup_cancel)
         explicit = RF.explicit_setting(self.settings.refiner_path)
-        harder = self.settings.try_harder
+        harder = self.settings.wants_harder()
 
         def job(post, cancel):
             def prog(key: str, done: int, total: int) -> None:
@@ -890,7 +890,7 @@ class KugiriApp:
                             self.btn_setup_skip if self.status.ready else self.btn_setup_quit)
 
     def _skip_optional(self) -> None:
-        if self.settings.try_harder and self.refresh_status().vocals is None:  # do not ask again at every start
+        if self.settings.wants_harder() and self.refresh_status().vocals is None:  # do not ask again at every start
             self.harder_var.set(False)
             self._remember()
         self.refresh_status()
@@ -986,7 +986,8 @@ class KugiriApp:
         self.refiner_var = tk.StringVar(value=self.settings.refiner_path)
         self._readings: dict[str, str] = {}  # of the lyrics being timed: {"BED": "beddo"}
         self.km_var = tk.BooleanVar(value=self.settings.km_rules)
-        self.harder_var = tk.BooleanVar(value=self.settings.try_harder)
+        self._harder_shown = self.settings.wants_harder()  # what the checkbox shows without a click of the user
+        self.harder_var = tk.BooleanVar(value=self._harder_shown)
         self._drop_boxes = {"song": song_box, "lyrics": lyr_box, "output": out_box}
         # go
         go = ttk.Frame(f)
@@ -1052,17 +1053,25 @@ class KugiriApp:
         """The settings as the window shows them now (every field the window does not own stays as it was)."""
         props = {k: v.get().strip() for k, v in self.prop_vars.items() if k != "title"}  # the title is not remembered
         return replace(self.settings, device=self._device_key(), refiner_path=self.refiner_var.get().strip(),
-                       km_rules=self.km_var.get(), try_harder=self.harder_var.get(), **props).normalised()
+                       km_rules=self.km_var.get(), harder=self._harder_choice(), **props).normalised()
+
+    def _harder_choice(self) -> str:
+        """The user's own choice once the checkbox was clicked; until then as it was (at first "auto")."""
+        on = self.harder_var.get()
+        return self.settings.harder if on == self._harder_shown else "on" if on else "off"
 
     def _save_settings(self, _e=None) -> None:
         self.settings = self._collect_settings()
         store.save_settings(self.settings, self.home)
+        self._harder_shown = self.settings.wants_harder()  # another device can change it
+        self.harder_var.set(self._harder_shown)
         self.refresh_status()
         self._refresh_banner()
 
     def _remember(self, _e=None) -> None:
         """Save the remembered script properties (cheap: no check of the downloads)."""
         self.settings = self._collect_settings()
+        self._harder_shown = self.harder_var.get()
         store.save_settings(self.settings, self.home)
 
     def _toggle_details(self) -> None:
@@ -1107,7 +1116,7 @@ class KugiriApp:
         self._top, self._dialog_msg = self.root, None
         self._drop_boxes.pop("model", None)
         self._save_settings()
-        if self.settings.try_harder and self.manifest.vocals and self.status and self.status.vocals is None:
+        if self.settings.wants_harder() and self.manifest.vocals and self.status and self.status.vocals is None:
             self.begin()
 
     def choose_refiner(self) -> None:

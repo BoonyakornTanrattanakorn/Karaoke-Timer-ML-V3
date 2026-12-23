@@ -35,7 +35,8 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--refiner", default=None, help="Stage B model.pt (default: automatic)")
     ap.add_argument("--try-harder", action=argparse.BooleanOptionalAction, default=None,
                     help="listen again to the voice alone if many lines are doubtful; needs one more download "
-                         "(870 MB) and more time (default: from the settings file)")
+                         "(141 MB) and more time (default: from the settings file; if not chosen there, on "
+                         "with a graphics card that is fast enough)")
     ap.add_argument("--overwrite", action="store_true", help="replace --out if it exists")
     ap.add_argument("--setup-only", action="store_true", help="download what is missing and stop")
     ap.add_argument("--check-only", action="store_true", help="say what is missing (no download) and stop")
@@ -94,7 +95,7 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     settings = store.load_settings(home)
     explicit = RF.explicit_setting(settings.refiner_path, a.refiner)
-    harder = settings.try_harder if a.try_harder is None else a.try_harder
+    harder = settings.wants_harder(a.device) if a.try_harder is None else a.try_harder
     pr = _Printer(verbose=a.verbose)
     cancel = threading.Event()
     try:

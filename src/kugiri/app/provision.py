@@ -2,13 +2,16 @@
 
 Three things are needed: ffmpeg (skipped when it is on PATH), the Stage A aligner model (Hugging Face files at a
 pinned revision, skipped when the same revision is already in the Hugging Face cache) and, when ``models.json``
-has a url for it, the Stage B refiner. A fourth, the voice separator, only if the user turned "try harder" on. Everything lands in the per-user app folder, each file written under a
-temporary name and renamed only when complete and verified. After this the app never needs the network.
+has a url for it, the Stage B refiner. A fourth, the voice separator, only with "try harder". Everything lands in the
+per-user app folder, each file written under a temporary name and renamed only when complete and verified. Models of
+earlier versions are removed then. After this the app never needs the network.
 """
 
 from __future__ import annotations
 
 import os
+import re
+import shutil
 import sys
 import threading
 from collections.abc import Callable
@@ -257,13 +260,31 @@ def run_setup(home: Path, m: Manifest, *, explicit_refiner: str = "", progress: 
             res.errors[key] = UserError(str(e), e.kind)
             if item.required:
                 break
+    if not res.errors:
+        remove_old_models(home, m, explicit_refiner)
     return res
+
+
+def remove_old_models(home: Path, m: Manifest, explicit_refiner: str = "") -> list[Path]:
+    """Delete the model folders of earlier versions of the app (up to 1.3 GB each). Only folders the app itself made
+    (named by a commit or a checksum), and never the one with the model file the user chose. A file that is in use
+    stays and goes next time."""
+    keep = {aligner_dir(home, m), RF.refiner_dir(home, m.refiner)}
+    if m.vocals is not None:
+        keep.add(vocals_dir(home, m))
+    chosen = Path(explicit_refiner).expanduser().resolve() if explicit_refiner else None
+    gone = []
+    for kind, digits in (("aligner", 40), ("refiner", 16), ("vocals", 16)):
+        for d in (home / "models" / kind).glob("*"):
+            ours = re.fullmatch(rf"[0-9a-f]{{{digits}}}", d.name) and d.is_dir() and not d.is_symlink()
+            if ours and d not in keep and not (chosen and chosen.is_relative_to(d.resolve())):
+                shutil.rmtree(d, ignore_errors=True)
+                gone.append(d)
+    return gone
 
 
 def clean_partial(home: Path, m: Manifest, keys: tuple[str, ...] = ORDER) -> None:
     """'Start again from scratch': remove half-downloaded pieces (never finished files) of the given items."""
-    import shutil
-
     folders = []
     if "aligner" in keys:
         folders.append(aligner_dir(home, m))

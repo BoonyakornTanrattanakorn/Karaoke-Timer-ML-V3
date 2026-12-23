@@ -99,9 +99,9 @@ def run_stage_a(wav: str | Path, lines: list[Line], *, device: str | None = None
 
 def load_refiner(path: str | Path, device: str):
     """-> (model, checkpoint) of either kind of Stage B file: the 5 ms window refiner or the joint model."""
-    import torch
+    from kugiri.joint.infer import read_checkpoint
 
-    ck = torch.load(path, map_location="cpu", weights_only=True)
+    ck = read_checkpoint(path, "cpu")
     if ck.get("kind") == "joint":
         from kugiri.joint.infer import load_model
     else:

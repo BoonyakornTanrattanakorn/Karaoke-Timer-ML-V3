@@ -127,6 +127,26 @@ def no_cuda_guard() -> None:
         torch.cuda.is_current_stream_capturing = lambda: False
 
 
+def load_packed_ctc(folder: str | Path) -> Any | None:
+    """The speech model from a folder whose ``model.safetensors`` is a small packed file (:mod:`kugiri.packed`), in
+    full precision. None if it is an ordinary one."""
+    from kugiri.packed import is_packed, load_packed
+
+    file = Path(folder) / "model.safetensors"
+    if not is_packed(file):
+        return None
+    import torch
+    from transformers import Wav2Vec2Config, Wav2Vec2ForCTC
+
+    with torch.device("meta"):
+        model = Wav2Vec2ForCTC(Wav2Vec2Config.from_pretrained(folder))
+    model.load_state_dict(load_packed(file), assign=True)
+    left = [n for n, t in (*model.named_parameters(), *model.named_buffers()) if t.is_meta]
+    if left:
+        raise ValueError(f"{file} lacks {', '.join(left[:3])}")
+    return model
+
+
 def load_audio_16k(path: str | Path) -> np.ndarray:
     """Any-rate audio file -> mono float32 16 kHz (torchaudio resample, as yohane)."""
     import torch
@@ -192,7 +212,7 @@ class NextFireEmitter:
 
         no_cuda_guard()
         self._processor = Wav2Vec2Processor.from_pretrained(self.model_id)
-        model = Wav2Vec2ForCTC.from_pretrained(self.model_id)
+        model = load_packed_ctc(self.model_id) or Wav2Vec2ForCTC.from_pretrained(self.model_id)
         # Half precision on CUDA: full precision needs over 8 GB for a ~5 min song and then crawls in
         # shared memory. On 5 songs it moved at most 0.8% of onsets, each by one 20 ms frame.
         self.half = str(self.device).startswith("cuda")

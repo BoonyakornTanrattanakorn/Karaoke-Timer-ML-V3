@@ -1,17 +1,17 @@
 {
   "schema": 1,
-  "note": "What the app downloads on first run. Every download needs a SHA-256. To ship a new Stage B refiner: upload the file, then fill in url (with the revision), sha256 and size below and change 'name'. Nothing else needs to change.",
+  "note": "What the app downloads on first run. Every download needs a SHA-256. To ship a new Stage B refiner: upload the file, then fill in url (with the revision), sha256 and size below and change 'name'. Nothing else needs to change. The models are the small files made by scripts/pack_models.py.",
   "aligner": {
-    "repo": "NextFire/mms-300m-ForcedAligner-karaoke-ja-Latn",
-    "revision": "2ab2b5f46539ee284703c281f286b01d2410ee12",
-    "url_template": "https://huggingface.co/{repo}/resolve/{revision}/{name}",
+    "repo": "boonyakorn-tan/kugiri",
+    "revision": "518ed8afe017ede3b58559867c8ffac7ec38a3f7",
+    "url_template": "https://huggingface.co/{repo}/resolve/{revision}/aligner/{name}",
     "files": [
       {"name": "added_tokens.json", "size": 30, "sha256": "ad6e3518e1ac75c1f277c3af874f8d73e62efe8bfb9ed78ff1745e6cffdd8318"},
       {"name": "config.json", "size": 2034, "sha256": "665dbd5be3a170d0b53f86e702a4f65f755471a2d81c1e0cf35ba566a72bf382"},
       {"name": "processor_config.json", "size": 299, "sha256": "8bc3c8d6d97ea61524d5c15d8554b4baf072d2264c0bda1839bc7a822c200d66"},
       {"name": "tokenizer_config.json", "size": 1364, "sha256": "b96525cd12d87182b9edd1613b47bc691f64184ad9d37c8a2f8b44a5fb3b8043"},
       {"name": "vocab.json", "size": 331, "sha256": "26dc928520b2bde28e1c9e7fd425aae6b4eb40cd992bcb0bcc16ca6fada46491"},
-      {"name": "model.safetensors", "size": 1261938632, "sha256": "4d1d6fbb543534ab32bcceac5f5a42052c7fde3d16a83cbbce858473d5735042"}
+      {"name": "model.safetensors", "size": 329464536, "sha256": "37947102158f2cba6d85dc76d41cf17afe20b2e34f88cd01df36a2c15f86c170"}
     ]
   },
   "ffmpeg": {
@@ -23,16 +23,15 @@
     "license": "GPL-3.0-or-later (gyan.dev 'essentials' build, https://www.gyan.dev/ffmpeg/builds/)"
   },
   "refiner": {
-    "name": "joint_v3_avg",
+    "name": "joint_v3_avg, 8 bits",
     "local_dir": "refine/joint_v3_avg",
     "files": [
-      {"name": "model.pt", "required": true, "url": "https://huggingface.co/boonyakorn-tan/kugiri/resolve/bb8ea73806156bbd2f8c6ba6ba6f8c997cd7837e/model.pt", "sha256": "cfb169ab1c245acdf6903513e84e36152cb630e527d5be363389ad5a01920528", "size": 20770655}
+      {"name": "model.pt", "required": true, "url": "https://huggingface.co/boonyakorn-tan/kugiri/resolve/518ed8afe017ede3b58559867c8ffac7ec38a3f7/refiner.safetensors", "sha256": "69603cb98979cc58193a525a7539769a8598aff64f9ae15eee94e42f61b80aac", "size": 10489234}
     ]
   },
   "vocals": {
     "name": "MelBand-RoFormer by Kimberley Jensen",
     "license": "MIT",
-    "local_path": "models/audio-separator/vocals_mel_band_roformer.ckpt",
-    "file": {"name": "MelBandRoformer.ckpt", "url": "https://huggingface.co/KimberleyJSN/melbandroformer/resolve/ac9b0614ab3cd7f77219e18ba494dfd93956c348/MelBandRoformer.ckpt", "sha256": "87201f4d31afb5bc79993230fc49446918425574db48c01c405e44f365c7559e", "size": 913106900}
+    "file": {"name": "vocals.safetensors", "url": "https://huggingface.co/boonyakorn-tan/kugiri/resolve/518ed8afe017ede3b58559867c8ffac7ec38a3f7/vocals.safetensors", "sha256": "b87bfd767d0ee3e67aca62e570330e0846ed762c295d91bcc78f60970adc4d92", "size": 140696216}
   }
 }

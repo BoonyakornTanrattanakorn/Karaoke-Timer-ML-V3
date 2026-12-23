@@ -539,7 +539,7 @@ def test_try_harder_asks_for_its_download_and_can_be_skipped(app, monkeypatch):
     started = []
     app.manifest = replace(app.manifest, vocals=make_manifest("http://127.0.0.1:1", {}, vocals=b"voc").vocals)
     monkeypatch.setattr("kugiri.config.DATA_DIR", app.tmp / "nodata")
-    monkeypatch.setattr(app, "begin", lambda clean=False: started.append(app.settings.try_harder))
+    monkeypatch.setattr(app, "begin", lambda clean=False: started.append(app.settings.wants_harder()))
 
     def use(change):
         def wait(dlg):
@@ -556,17 +556,35 @@ def test_try_harder_asks_for_its_download_and_can_be_skipped(app, monkeypatch):
         app._setup_item_view()
         assert not app.setup_rows["vocals"]["bar"].grid_info()
         use(False)
-        assert started == []
+        assert started == [] and store.load_settings(app.home).harder == "auto"  # nobody chose
         use(True)
-        assert started == [True] and store.load_settings(app.home).try_harder is True
+        assert started == [True] and store.load_settings(app.home).harder == "on"
         app.refresh_status()
         app._setup_item_view()
         assert app.setup_rows["vocals"]["bar"].grid_info() and app.status.vocals is None
         app._skip_optional()  # the download failed: go on without it, and do not ask again
-        assert app.harder_var.get() is False and store.load_settings(app.home).try_harder is False
+        assert app.harder_var.get() is False and store.load_settings(app.home).harder == "off"
         assert "vocals" not in app.status.items
     finally:
         app.root.withdraw()
+
+
+def test_try_harder_follows_the_graphics_card_until_the_user_chooses(app, monkeypatch):
+    monkeypatch.setattr("kugiri.app.gpu.fast_gpu", lambda: True)
+    app._save_settings()
+    assert app.harder_var.get() is True and store.load_settings(app.home).harder == "auto"
+    device = app.device_var.get()
+    app.device_var.set(gui.DEVICE_LABELS["cpu"])
+    app._save_settings()
+    assert app.harder_var.get() is False and store.load_settings(app.home).harder == "auto"
+    app.device_var.set(device)
+    app._save_settings()
+    assert app.harder_var.get() is True
+    app.harder_var.set(False)  # a click
+    app._save_settings()
+    app._remember()
+    app._save_settings()
+    assert app.harder_var.get() is False and store.load_settings(app.home).harder == "off"
 
 
 def test_no_try_harder_option_without_a_separator_in_the_manifest(app, monkeypatch):

@@ -16,6 +16,8 @@ import torch
 import torch.nn.functional as F
 from torch import Tensor, nn
 
+from kugiri.packed import is_packed, load_packed
+
 SAMPLE_RATE = 44100
 N_FFT, HOP = 2048, 441
 CHUNK = HOP * 1100  # 11 s, what the model was made for
@@ -154,7 +156,7 @@ class MelBandRoformer(nn.Module):
 
 
 def load_separator(path: str | Path, device: str) -> MelBandRoformer:
-    state = torch.load(path, map_location="cpu", weights_only=True, mmap=True)
+    state = load_packed(path) if is_packed(path) else torch.load(path, map_location="cpu", weights_only=True, mmap=True)
     model = MelBandRoformer()
     model.load_state_dict(state, assign=True)
     return model.eval().to(device)

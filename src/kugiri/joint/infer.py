@@ -28,13 +28,44 @@ def is_joint_checkpoint(ck: dict) -> bool:
     return ck.get("kind") == "joint"
 
 
-def load_model(path: str | Path, device: str):
-    """-> (model or list of models, checkpoint). Several weight sets in one file are averaged when predicting."""
+def save_small(ck: dict, out: Path, bits: int = 8) -> None:
+    """An exported checkpoint as a small packed file (:mod:`kugiri.packed`): matrices in 8 bits, the rest in half
+    precision."""
+    from kugiri.packed import save_packed
+
+    state = {f"{i}/{k}": v for i, m in enumerate(ck["members"]) for k, v in m.items()}
+    state |= {f"pca/{k}": v for k, v in ck.get("pca", {}).items()}
+    info = {k: ck.get(k) for k in ("kind", "cfg", "infer", "note")}
+    save_packed(out, state, lambda n, w: (bits, 0) if n[0] != "p" and w.ndim > 1 and w.numel() > 4096 else None,
+                {"info": json.dumps(info)})
+
+
+def read_checkpoint(path: str | Path, device: str) -> dict:
+    """An exported model file, small (:func:`save_small`) or ordinary."""
     import torch
 
+    from kugiri.packed import load_packed, read_meta
+
+    meta = read_meta(path)
+    if meta is None:
+        return torch.load(path, map_location=device, weights_only=True)
+    ck: dict[str, Any] = {**json.loads(meta["info"]), "members": [], "pca": {}}
+    for name, w in load_packed(path).items():
+        part, key = name.split("/", 1)
+        if part == "pca":
+            ck["pca"][key] = w.to(device)
+            continue
+        while len(ck["members"]) <= int(part):
+            ck["members"].append({})
+        ck["members"][int(part)][key] = w.to(device)
+    return ck
+
+
+def load_model(path: str | Path, device: str):
+    """-> (model or list of models, checkpoint). Several weight sets in one file are averaged when predicting."""
     from kugiri.joint.model import JointModel
 
-    ck = torch.load(path, map_location=device, weights_only=True)
+    ck = read_checkpoint(path, device)
     models = []
     for st in ck.get("members") or [ck["state"]]:
         m = JointModel(**ck["cfg"]).to(device)

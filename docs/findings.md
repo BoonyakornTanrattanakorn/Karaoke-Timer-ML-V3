@@ -1,4 +1,4 @@
-# Kugiri Project Findings (through 22 Dec 2026)
+# Kugiri Project Findings (through 23 Dec 2026)
 
 ## Summary
 
@@ -406,11 +406,21 @@ were over 500 ms off on average, with a hint about 200 or 500 ms off (standard d
 
 ## Open Decisions
 
+- Open: train the listening model ourselves? Its training notebook (`NextFire/ml-playground`, `mms/finetune.ipynb`) shows that
+  it already learned from the timing of about 20,000 Karaoke Mugen songs, one letter per 20 ms frame, up to 10 rounds, songs up
+  to 5 minutes, without changing the audio in any way. Only 1,000 songs were held out, so it has very likely seen most of `km_val`
+  and `km_test`: all our figures may be a little too good for brand-new songs. The same training again would gain little. What it
+  has not practised: overlapping singers, separated vocals and louder instruments, and training together with Stage B.
+  A first test should compare such a version on songs added to Karaoke Mugen after NextFire's training.
 - Closed on 22 Dec: the code is MIT, the model weights CC BY-NC-SA 4.0. They are published at `boonyakorn-tan/kugiri` on Hugging Face.
 - Closed on 22 Dec: the app uses the average of three checkpoints. It is about 3% better on songs it has never seen, at the
   same size and speed (see "Averaging the weights of three checkpoints").
 - Closed on 22 Dec: the app has a second try with separated vocals for doubtful songs, as an option that is off at first because
   it needs another large download (see "Separated vocals for doubtful songs").
+- Closed on 23 Dec: that option is now on at first if the PC has an NVIDIA card with 6 GB or more (compute capability 7.5 or
+  newer), because the download shrank from 870 to 141 MB. Without such a card it stays off: it would take about four times
+  the length of the song.
+- Closed on 23 Dec: the app downloads the small model files, and removes the models of earlier versions afterwards.
 - Closed on 22 Dec: the `CHECK p=` marks are no longer written to the file or shown in the app, because they were of no
   use when timing. The scores behind them are still computed; the second try uses them. The other marks stay
   (`CHECK no length`, `CHECK stage A failed`, `CHECK song mismatch`).
@@ -530,9 +540,60 @@ real first answer the gain is smaller but still clear (`listen/voc3.py`, `voc4.p
 - Changing the pause penalty alone, without the vocals, gives nothing.
 - Check of the finished code on 12 `km_val` songs: the same result as the test (MAE 70.4 to 60.0, test 60.2).
 - Cost on the RTX 3070 Ti: 5 s more for a 90 s song, 12 to 14 s for 280 s, 4.4 GB of graphics memory at most. On the processor one 11 s
-  piece took 44 s, so about four times the length of the song. Download 870 MB.
+  piece took 44 s, so about four times the length of the song. Download 141 MB (870 MB before
+  23 Dec).
 - The separator is written in plain torch in `src/kugiri/output/vocals.py`, so the app needs no separation package. Its output is
   the same as that of `audio-separator` except for the volume.
+
+## Smaller model files (23 Dec)
+
+All three models can be stored in 481 MB instead of 2,196 MB without a measurable loss of accuracy. The files are made by
+`scripts/pack_models.py` and read by `kugiri.packed`. They are
+published at `boonyakorn-tan/kugiri` and the app downloads them; it still reads the large files too. Speed and memory stay the same, because the weights are unpacked when a file is loaded.
+
+| Model | Before | After | How |
+|---|---:|---:|---|
+| Listening model (Stage A) | 1,262 MB | 329 MB | 8 bits per weight |
+| The same, smallest version | 1,262 MB | 197 MB | 4 bits, calibrated on 24 training songs (GPTQ) |
+| Voice separator ("try harder") | 913 MB | 141 MB | 4 bits in the mask layers, 8 bits in the rest |
+| Joint model (Stage B) | 20.8 MB | 10.5 MB | 8 bits |
+
+Change against the large files, in ms, with 95% ranges over songs (`E:\kugiri\analysis\small`):
+
+| Small file | Songs | Start MAE | Capped at 500 | Line end MAE |
+|---|---|---:|---:|---:|
+| Listening model, 8 bits | 200 `km_val` | +0.12 (-0.24 to +0.70) | -0.04 (-0.13 to +0.06) | +0.61 (-0.18 to +2.05) |
+| Listening model, 8 bits | 150 new | +0.14 (-0.06 to +0.37) | +0.01 (-0.07 to +0.09) | -0.95 (-3.25 to +0.78) |
+| Listening model, 4 bits | 200 `km_val` | -0.43 (-1.26 to +0.21) | -0.11 (-0.30 to +0.09) | -0.87 (-3.08 to +1.07) |
+| Listening model, 4 bits | 150 new | +3.13 (-0.52 to +9.71) | +0.37 (-0.06 to +1.05) | +0.49 (-8.64 to +7.42) |
+| Joint model alone | 200 `km_val` | -0.06 | -0.01 (-0.03 to +0.01) | +0.04 |
+| Separator, in "try harder" | 60 most doubted | -0.72 (-2.94 to +0.57) | +0.14 (-0.02 to +0.32) | |
+
+- "New" songs were never trained on; each song's middle error is taken out, as in "Averaging the weights of three checkpoints".
+- 8 bits is the safe choice for the listening model. With 4 bits most songs do not change either, but three quarters of the
+  loss on the new songs is one song (`c8652dbb`) that was already half wrong and got worse (101 to 127 of 226 syllables over
+  500 ms off). A song on the edge can tip over.
+- Plain rounding of the listening model to 4 bits is worse (capped +0.33, Stage A +0.76). The calibration is needed.
+- 4 bits in the separator's transformer can be heard in the result, so it keeps 8.
+- On those 60 doubted songs "try harder" gains 2.0 ms (0.9 to 3.4, capped) with the small separator. The first answer is 53.9 ms.
+- Through the app's own code on the processor (two songs, 4 bits) the starts move by 0.5 and 2 ms in the middle, at most by 14 ms.
+- The listening model is CC BY-NC-SA 4.0, so a small copy may be shared under the same licence, with credit to NextFire and
+  Meta (`facebook/mms-300m`). The separator is MIT.
+
+### Tried for accuracy on the same day
+
+| Idea | Capped start error, change in ms | Verdict |
+|---|---:|---|
+| Listening also to the song without its bass (below 110 Hz removed), averaged | -0.10 (-0.29 to +0.09) | no clear gain for twice the listening |
+| Same, shifted by half a frame | +0.06 | none |
+| Same, 4% faster and 4% slower | +0.07 | none |
+| All five versions together | 0.00 | none |
+| "Try harder" without a separator (only the bass removed), 60 doubted songs | -0.27 (-0.81 to +0.26) | cannot replace the separator (-2.2) |
+| 3,000 more steps from the averaged model with a new loss (CRPS 0.3, line ends 0.6), `km_val` / 378 new songs | +0.44 / +0.69 | worse |
+| Same, averaged half and half with the shipped weights | +0.10 / 0.00 | none |
+| 3,000 more steps with more misplaced lines in training (`line_p` 0.15) | +0.55 / +1.02 | worse |
+| Same, averaged half and half | +0.15 / +0.07 | none |
+| Shipped model and both runs, equal weights | +0.13 / +0.05 | none |
 
 ## Where the remaining error is (`v3` at step 15,000)
 
@@ -555,4 +616,3 @@ in a small test, though (see "Small tests of new ideas").
 - The cause of the slow drop in training speed before step 5,000 is likely memory pressure, not proven.
 - `e1` against `seed_0` on 20 songs is inconclusive (−1.0 ms, −6.6 to +6.4).
 - Song counts differ by purpose: 19,933 (window model `seed_0`), 20,032 (joint model); commit `7ef12f7` says 21,000 in round terms, which is too high.
-- The README gives about 12 MB for the fine-timing model (window model) and about 21 MB for the joint one; update it when the default changes.

@@ -7,6 +7,7 @@
     models/aligner/<revision>/...        (Hugging Face files of the Stage A model)
     models/refiner/<sha256 prefix>/...   (Stage B)
     models/vocals/<sha256 prefix>/...    (voice separator, only with "try harder")
+                                         (folders of earlier models are removed after a download)
     settings.json
     kugiri-app.log
 """
@@ -21,6 +22,7 @@ from pathlib import Path
 
 ENV_HOME = "KUGIRI_APP_HOME"
 DEVICES = ("auto", "gpu", "cpu")
+HARDER = ("auto", "on", "off")
 
 
 def app_home() -> Path:
@@ -44,7 +46,7 @@ class Settings:
     last_dir: str = ""  # where the file dialogs start
     show_details: bool = False  # the log panel of the window
     km_rules: bool = True  # follow the Karaoke Mugen guidelines (spelling of the lyrics, layout of the file)
-    try_harder: bool = False  # doubtful songs: listen again to the voice alone (one more download)
+    harder: str = "auto"  # doubtful songs: listen again to the voice alone. auto | on | off, see wants_harder
     # script properties of the .ass file that are remembered (the title is not: it follows the song)
     original_script: str = ""
     original_translation: str = ""
@@ -65,7 +67,18 @@ class Settings:
                 out[f.name] = str(v or "")[:MAX_TEXT] if isinstance(v, str) or v is None else default
         if out["device"] not in DEVICES:
             out["device"] = "auto"
+        if out["harder"] not in HARDER:
+            out["harder"] = "auto"
         return replace(self, **out)
+
+    def wants_harder(self, device: str | None = None) -> bool:
+        """"Try harder" on or off. As long as the user has not chosen: on if there is a graphics card that does it in
+        seconds. ``device``: used instead of the setting."""
+        if self.harder != "auto":
+            return self.harder == "on"
+        from kugiri.app.gpu import fast_gpu
+
+        return (device or self.device) != "cpu" and fast_gpu()
 
     def script_props(self, title: str = ""):
         """The remembered properties plus ``title`` as :class:`kugiri.output.ass_writer.ScriptProps`."""
@@ -84,6 +97,8 @@ def load_settings(home: Path | None = None) -> Settings:
     try:
         data = json.loads(settings_path(home).read_text(encoding="utf-8"))
         known = {k: v for k, v in data.items() if k in Settings.__dataclass_fields__}  # unknown keys: ignored
+        if data.get("try_harder") is True and "harder" not in data:  # until 2026-12 it was a yes / no, off at first
+            known["harder"] = "on"
         return Settings(**known).normalised()  # wrong types: back to the default of that one setting
     except (OSError, ValueError, TypeError, AttributeError):
         return Settings()

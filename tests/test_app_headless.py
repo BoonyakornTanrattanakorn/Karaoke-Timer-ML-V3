@@ -100,12 +100,16 @@ def test_try_harder_comes_from_the_option_or_the_settings(ready, monkeypatch):
     p.parent.mkdir(parents=True)
     p.write_bytes(voc)
     run = ["--song", str(ready.song), "--lyrics", str(ready.lyr), "--out", str(ready.out), "--overwrite"]
+    monkeypatch.setattr("kugiri.app.gpu.fast_gpu", lambda: True)
+    for flags in ([], ["--device", "cpu"], ["--no-try-harder"]):
+        assert H.main(run + flags) == 0
+    monkeypatch.setattr("kugiri.app.gpu.fast_gpu", lambda: False)
     for flags in ([], ["--try-harder"]):
         assert H.main(run + flags) == 0
-    store.save_settings(store.Settings(try_harder=True), ready.home)
+    store.save_settings(store.Settings(harder="on"), ready.home)
     for flags in ([], ["--no-try-harder"]):
         assert H.main(run + flags) == 0
-    assert [j.vocals for j in ready.calls] == [None, p, p, None]
+    assert [j.vocals for j in ready.calls] == [p, None, None, None, p, p, None]
 
 
 def test_engine_errors_give_exit_code_1_and_a_message(ready, monkeypatch, capsys):

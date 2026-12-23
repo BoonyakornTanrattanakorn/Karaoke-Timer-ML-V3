@@ -35,8 +35,8 @@ Or without the installer (steps 2 to 4 are the same for both):
    the program's parts, mostly PyTorch, the AI library. This is a **big download**: about 2.3 GB on Windows, 3.2 GB on
    Linux, 0.3 GB on a Mac. A text window shows the progress; leave it open. On Windows it closes by itself when Kugiri opens; on Linux and macOS it
    stays open while you use Kugiri.
-3. Kugiri's window then downloads its models **once, about 1.3 GB more**: the listening model (1.26 GB) and the
-   fine-timing model (20 MB); on Windows also ffmpeg (109 MB), skipped if you already have it.
+3. Kugiri's window then downloads its models **once, about 340 MB more**: the listening model (329 MB) and the
+   fine-timing model (10 MB); with a fast NVIDIA graphics card also the voice separator (141 MB, see "Difficult songs"); on Windows also ffmpeg (109 MB), skipped if you already have it.
    Progress is shown; Cancel keeps what was downloaded, and the next start continues from there.
    After that, Kugiri works without internet. Keep 10 GB of disk space free on Windows and macOS, and 15 GB on Linux.
 4. Choose the song, paste the lyrics (or open a `.txt`), check where the file will be saved, press **Make karaoke**.
@@ -89,11 +89,11 @@ Kugiri then times only those lines again, in a few seconds on a graphics card, a
 they can only get worse. If you changed the file in Aegisub in the meantime, Kugiri asks before it replaces it. The list is there until you
 time another song or close the window.
 
-**Difficult songs.** Loud instruments are the most common reason for lines that end up in the wrong place. Turn on "Try harder on
-difficult songs" in "Settings…" (or use `--try-harder`): if Kugiri is unsure about many lines (about one song in four), it takes
+**Difficult songs.** Loud instruments are the most common reason for lines that end up in the wrong place. With "Try harder on
+difficult songs" in "Settings…" (or `--try-harder`), if Kugiri is unsure about many lines (about one song in four), it takes
 the instruments out, listens again to the voice alone, and gives each doubtful line the time it is surest of. It needs one more
-download (870 MB) and 5 to 15 seconds more for such a song on a graphics card; without one, about four times the length of the
-song. It is off at first. It repairs some lines, not all.
+download (141 MB) and 5 to 15 seconds more for such a song on a graphics card; without one, about four times the length of the
+song. It is on at first if your PC has an NVIDIA card with 6 GB or more (GTX 16 / RTX 20 series or newer), and off otherwise. It repairs some lines, not all.
 
 **Your files** are in `%LOCALAPPDATA%\Kugiri` on Windows and `~/.local/share/kugiri` on Linux and macOS (set `KUGIRI_APP_HOME` to use another folder; delete the folder to remove
 everything it downloaded). If something goes wrong the window says what, and details are in `kugiri-app.log` there.
@@ -197,7 +197,9 @@ uv run python scripts/mora_survey.py
 
 ## Licence
 
-Code: MIT ([LICENSE](LICENSE)). Model weights: CC BY-NC-SA 4.0, at [boonyakorn-tan/kugiri](https://huggingface.co/boonyakorn-tan/kugiri). The voice separator is
+Code: MIT ([LICENSE](LICENSE)). Model weights: CC BY-NC-SA 4.0, at [boonyakorn-tan/kugiri](https://huggingface.co/boonyakorn-tan/kugiri). The listening model is a
+smaller copy of [NextFire's](https://huggingface.co/NextFire/mms-300m-ForcedAligner-karaoke-ja-Latn) (CC BY-NC-SA 4.0), which builds on
+Meta's [mms-300m](https://huggingface.co/facebook/mms-300m) (CC BY-NC 4.0). The voice separator is a smaller copy of
 [Kimberley Jensen's MelBand-RoFormer](https://huggingface.co/KimberleyJSN/melbandroformer) (MIT); `src/kugiri/output/vocals.py` follows
 the MIT code of [lucidrains/BS-RoFormer](https://github.com/lucidrains/BS-RoFormer). The Karaoke Mugen database is ODbL and its
 lyrics/timing CC BY-SA 4.0; media and raw karas are never redistributed.
