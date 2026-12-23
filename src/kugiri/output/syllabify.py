@@ -12,6 +12,7 @@ Defaults follow what the KM references do (measured on the pilot songs, see ``sc
 * ``n_mode="attach"``    moraic n stays with the mora before it (``kan|ja``); ``"separate"`` gives ``ka|n|ja``;
 * ``q_mode="attach_prev"`` a geminate is split between the two consonants, the first stays with the mora
                           before it (``kak|ka``); ``"separate"`` gives ``ka|k|ka``, ``"attach_next"`` ``ka|kka``;
+                          at the start of a word it stays with the mora after it (``tte``), as KM does in 9 of 10;
 * ``merge``              vowel pairs kept in one unit. KM keeps ``ou`` / ``aa`` / ``ee`` / ``uu`` together
                           more often than not and splits the rest (``ai``, ``ei``, ``oi`` ...); the default
                           is the best F1 against the pilot references.
@@ -145,7 +146,7 @@ def _groups(moras: list[tuple[int, int, str]], n_mode: str, q_mode: str, merge: 
         if tok == "Q":
             if q_mode == "attach_prev" and groups:
                 groups[-1].append(k)
-            elif q_mode == "attach_next":
+            elif q_mode in ("attach_next", "attach_prev"):  # nothing before it: a word that begins with "tte"
                 groups.append([k])
                 pending_q = True
             else:

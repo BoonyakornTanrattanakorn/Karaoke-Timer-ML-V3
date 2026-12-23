@@ -68,23 +68,37 @@ def test_gap_syllable_for_pauses_only():
     assert syl[0].end_ms == syl[1].start_ms == 1250  # short pause went into the first syllable
 
 
-def test_repairs_never_negative_or_overlapping():
+def test_repairs_never_negative():
     bad = [line(("a", 1000, 900), ("b", 1100, 1050), ("c", 1050, 1300), ("d", 1050, 1050)),  # end<start, start goes back, zero
            line(("e", 1200, 1500), ("f", 1210, 1210))]  # starts before the previous line's end
     lay = layout_lines(bad, WriteOptions(min_syl_cs=1))
     for ln in lay:
         assert all(d >= 0 for d, _ in ln.parts) and all(d >= 1 for d, t in ln.parts if t.strip())
     pa, _ = roundtrip(bad, min_syl_cs=1)
-    flat = [(s.start_ms, s.end_ms) for ln in pa.lines for s in ln.syllables]
-    assert all(b >= a for a, b in flat)
-    firsts = [ln.syllables[0].start_ms for ln in pa.lines]
-    assert firsts == sorted(firsts)
-    assert pa.lines[0].syllables[-1].end_ms <= pa.lines[1].syllables[0].start_ms  # sung spans do not overlap
+    for ln in pa.lines:
+        starts = [s.start_ms for s in ln.syllables]
+        assert starts == sorted(starts) and all(s.end_ms >= s.start_ms for s in ln.syllables)
+    assert pa.lines[0].syllables[-1].end_ms <= pa.lines[1].syllables[0].start_ms  # a small overlap is cut
 
 
-def test_last_syllable_is_clipped_to_next_line():
-    pa, _ = roundtrip([line(("a", 1000, 1100), ("b", 1100, 5000)), line(("c", 3000, 3200))])
-    assert pa.lines[0].syllables[-1].end_ms == 3000
+def test_a_small_overlap_is_cut_and_a_long_one_kept():
+    def ends(end, **opt):
+        lay = layout_lines([line(("a", 1000, 1100), ("b", 1100, end)), line(("c", 3000, 3200))], WriteOptions(**opt))
+        assert lay[1].first_sung_cs == 300
+        return lay[0].end_cs
+
+    assert [ends(e) for e in (2900, 3150, 3200, 3210, 5000)] == [290, 300, 300, 321, 500]
+    assert ends(3150, overlap_min_ms=0) == 315
+
+
+def test_overlapping_lines_do_not_move_each_other():
+    # the second voice comes in while the first line is still sung, even before its last syllables start
+    ls = [line(("a", 1000, 1400), ("b", 2000, 2400), ("c", 3000, 3400)), line(("d", 1500, 1900), ("e", 2600, 3900))]
+    lay = layout_lines(ls, WriteOptions(gap_min_ms=9999, split_pause_ms=0))
+    assert [(ln.start_cs, [d for d, _ in ln.parts]) for ln in lay] == [(100, [100, 100, 40]), (150, [110, 130])]
+    # a small overlap, but the last syllable starts after the next line does: it keeps its length
+    ls = [line(("a", 1000, 1400), ("b", 1550, 1650)), line(("d", 1500, 1900))]
+    assert [ln.end_cs for ln in layout_lines(ls)] == [165, 190]
 
 
 def test_lead_in_is_clamped_to_previous_line():
@@ -144,7 +158,9 @@ def test_km_like_default_splits():
     assert texts("kimi no koe") == ["ki", "mi ", "no ", "ko", "e"]
     assert texts("gakkou") == ["gak", "kou"]  # geminate k stays with ga, ou held together
     assert texts("kanja shinpai") == ["kan", "ja ", "shin", "pa", "i"]
-    assert texts("tchi") == ["t", "chi"] and texts("kyou") == ["kyou"]
+    assert texts("tte itta") == ["tte ", "it", "ta"] and texts("tchi") == ["tchi"]  # no mora before the geminate
+    assert texts("tte", q_mode="separate") == ["t", "te"]
+    assert texts("kyou") == ["kyou"]
     assert texts("des'") == ["de", "s'"]  # devoiced su written as an apostrophe
     assert texts("LOVE you") == ["LOVE ", "you"]
     assert [u.kind for u in SY.split_line("LOVE you")] == ["english", "romaji"]

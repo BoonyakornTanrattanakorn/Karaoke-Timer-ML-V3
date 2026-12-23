@@ -406,12 +406,10 @@ were over 500 ms off on average, with a hint about 200 or 500 ms off (standard d
 
 ## Open Decisions
 
-- Open: train the listening model ourselves? Its training notebook (`NextFire/ml-playground`, `mms/finetune.ipynb`) shows that
-  it already learned from the timing of about 20,000 Karaoke Mugen songs, one letter per 20 ms frame, up to 10 rounds, songs up
-  to 5 minutes, without changing the audio in any way. Only 1,000 songs were held out, so it has very likely seen most of `km_val`
-  and `km_test`: all our figures may be a little too good for brand-new songs. The same training again would gain little. What it
-  has not practised: overlapping singers, separated vocals and louder instruments, and training together with Stage B.
-  A first test should compare such a version on songs added to Karaoke Mugen after NextFire's training.
+- Closed on 23 Dec: training the listening model further is not worth a bigger run. A trial made its first pass more precise, but
+  the finished timing did not improve and big misses did not drop (see "Training the listening model further"). Its training
+  notebook (`NextFire/ml-playground`, `mms/finetune.ipynb`) shows that only 1,000 songs were held out, so it has very likely seen
+  most of `km_val` and `km_test`: all our figures may be a little too good for brand-new songs.
 - Closed on 22 Dec: the code is MIT, the model weights CC BY-NC-SA 4.0. They are published at `boonyakorn-tan/kugiri` on Hugging Face.
 - Closed on 22 Dec: the app uses the average of three checkpoints. It is about 3% better on songs it has never seen, at the
   same size and speed (see "Averaging the weights of three checkpoints").
@@ -616,3 +614,82 @@ in a small test, though (see "Small tests of new ideas").
 - The cause of the slow drop in training speed before step 5,000 is likely memory pressure, not proven.
 - `e1` against `seed_0` on 20 songs is inconclusive (−1.0 ms, −6.6 to +6.4).
 - Song counts differ by purpose: 19,933 (window model `seed_0`), 20,032 (joint model); commit `7ef12f7` says 21,000 in round terms, which is too high.
+
+## Training the listening model further (23 Dec)
+
+**Question:** do big misses drop on new songs if NextFire's model is trained further on what it has not practised?
+
+**Trial** (`E:\kugiri\analysis\stagea`, `ft.py`): layers 13 to 24 and the letter output (151 M weights) learned for 6,000 steps
+of 8 pieces of 20 s, from 19,763 songs, learning rate 1e-4. Same letter targets and loss as the original, plus louder backing
+music (126 songs with separated vocals), speed and tone changes, and both letters accepted where two lines overlap.
+It fits the 8 GB card (6.4 GB) and took about 75 minutes. The loss stopped falling early (0.44 at step 600, 0.41 to 0.43 later).
+
+**Test songs:** the original was uploaded on 29 May 2026, so songs added to Karaoke Mugen from June on are new to it.
+
+- *Never seen:* 120 songs that Stage B was not trained on either. Many were left out of its training because their hand timing
+  is shifted as a whole, so each song's middle error is removed.
+- *New to Stage A only:* 146 songs. Stage B was trained on them, so their final figures are too good for both sides.
+
+**Fair comparison:** Stage B has only ever read the original's signals. So the shipped Stage B got the same extra training
+(3,000 steps, about 1,500 songs) twice, once with the signals of each listening model. Middle error removed, capped at 500 ms:
+
+| | Original | Trained further | Change (95%) |
+|---|---:|---:|---:|
+| Never seen: first pass | 52.3 | 48.1 | -5.4 to -2.9 |
+| Never seen: final | 33.6 | 34.1 | -0.5 to +1.6 |
+| Never seen: final, share over 500 ms | 2.36% | 2.42% | -0.13 to +0.22 |
+| New to Stage A only: first pass | 44.5 | 38.7 | -6.9 to -4.8 |
+| New to Stage A only: final | 21.5 | 21.7 | -0.3 to +0.8 |
+| New to Stage A only: final, share over 500 ms | 0.79% | 0.80% | -0.09 to +0.11 |
+| `km_val` (100 songs): first pass | 41.4 | 37.0 | -7.1 to -2.2 |
+| `km_val` (100 songs): final | 24.5 | 24.5 | -0.6 to +0.6 |
+
+**Verdict: no gain.** The first pass gets 8 to 13% more precise, but Stage B already repairs exactly those small errors, as in the
+earlier Stage A tests. The big misses stay. Without removing the middle error the never-seen songs even look worse
+(MAE 103 to 156), nearly all of it from one song (Polka Omaru, "Po"). Not tested: a full run with all layers, or training
+Stage A and Stage B together.
+
+**A trap:** the test files first held the song length of the karaoke file, which is rounded to whole seconds. Stage A spreads its
+frames over that length, so every time was off by up to 0.9 s. All figures here were measured again with the real audio length.
+
+## One hand-corrected song, and what it changed in the file writer (23 Dec)
+
+A finished song was compared with the raw file the app had made for it. 43 of 66 lines were
+untouched and 618 of 643 matched starts were unchanged; 6 moved by more than 50 ms. All four CHECK marks were real problems.
+Four causes were tested on `km_val` (200 songs, middle error removed; scripts in `E:\kugiri\analysis\writer`) and on 150 newer
+songs, whose hand timing is rougher.
+
+**Kept: lines may overlap.** The writer forced all starts of the song into one rising order and cut every line at the next
+line's start. Where two voices overlap, that spoiled times the model had right. Now only the starts within a line are put in
+order, and a line's end is cut only if it runs into the next line by 200 ms or less. Errors in the written file:
+
+| | Before | After | Change (95%) |
+|---|---:|---:|---:|
+| `km_val`: starts, MAE (ms) | 35.0 | 28.9 | -11.3 to -2.4 |
+| `km_val`: starts, capped at 500 ms | 28.3 | 25.0 | -6.0 to -1.3 |
+| `km_val`: starts over 500 ms off | 0.96% | 0.44% | -0.97 to -0.19 |
+| `km_val`: line ends, MAE (ms) | 141.9 | 109.5 | -46.8 to -20.3 |
+| Newer songs: starts, MAE (ms) | 77.7 | 73.3 | -9.0 to -0.7 |
+| Newer songs: starts over 500 ms off | 1.33% | 0.97% | -0.73 to -0.07 |
+| Newer songs: line ends, MAE (ms) | 248.9 | 228.4 | -41.2 to +0.8 |
+
+28 songs of `km_val` get better and 5 worse; most have no overlaps and stay the same. The earlier figures in this file were
+measured on the model's times, before the writer, so they never showed this loss. The 200 ms hardly matters (0, 100 and 300
+give the same within 1 ms), but cutting always costs 14 ms per line end.
+
+**Kept: a word that begins with a doubled consonant** ("tte") is one syllable, not "t" + "te". About 91% of such words in 3,500
+Karaoke Mugen scripts are written so. The lone "t" was placed 170 to 560 ms early; the three lines of the song that begin with
+"tte" now start exactly where the hand-corrected file has them.
+
+**Not kept: writing shorter pauses** (between words from 240 ms on instead of 300). In songs whose timers write pauses the
+syllable ends change by -0.4 ms (-0.9 to +0.05), in the newer ones by -0.4 (-1.4 to +0.4), and over all songs they get worse by 1.1 and 1.9 ms, because
+most timers write no pauses. At 240 to 260 ms it is a coin toss even for those who do (51%). It is a matter of taste:
+`--gap-min-ms 240` does it on the command line.
+
+**Not kept: splitting a long "mou" into "mo" + "u".** Scripts do split long vowels more often (6,000 scripts, "ou": 27% at 0.3 to 0.4 s,
+about 70% at 0.7 to 0.9 s), but timers differ too much. A split from 600 ms on would be right 144 times and wrong 113 on `km_val`
+(net +31, -25 to +82), and 95 to 69 on the newer songs. It would also need a second pass of the model: the "u" is then about 30 ms
+off, against about 100 ms or more when the syllable is just halved.
+
+**Seen on the way, not tested:** the opposite case is clearer. Quick "ai", "ei" and "ii" are mostly one syllable in the scripts (below 0.3 s:
+"ai" 80%, "ei" 83%, "ii" 82%), and the app always splits them.

@@ -28,10 +28,12 @@ Conventions
   there a pause counts only if it is longer than ``geminate_ratio`` times the sung length of that syllable.
   A line is split at a pause longer than ``split_pause_ms`` between two words, if both parts keep at least two
   syllables (:func:`split_lines`). A line with a sung syllable of 0 cs is marked ``CHECK no length``.
-* **Repairs, never negative.** Starts are made non-decreasing across the whole song (pool-adjacent-violators,
-  so one outlier does not drag its neighbours), ends are clamped to ``[start, next start]``. Lines never
-  overlap their neighbour's sung span (a last syllable is shortened to the next line's first start).
-  Durations may be 0 (the model put two onsets within one centisecond, the time is kept as is); with
+* **Repairs, never negative.** Starts are made non-decreasing within each line (pool-adjacent-violators,
+  so one outlier does not drag its neighbours), ends are clamped to ``[start, next start]``.
+* **Lines may overlap.** Two voices often do. A line that runs into the next one by more than ``overlap_min_ms``
+  is written as it is; a shorter overlap is mostly an inexact end, so the last syllable is cut at the next line's
+  first start. The lines keep the order of the lyrics.
+* **Short syllables.** Durations may be 0 (the model put two onsets within one centisecond, the time is kept as is); with
   ``min_syl_cs >= 1`` every sung syllable gets at least that many cs by pushing later boundaries (never
   earlier ones), which moves times of such clusters by a few tens of ms.
 * **Line lead-in.** Default is the KM convention: the line starts at its first syllable. ``lead_in_ms > 0``
@@ -133,6 +135,7 @@ class WriteOptions:
     notes: list[str] = field(default_factory=list)  # extra ``; ...`` comment lines for the header
     kf_min_cs: int = 120  # a sung syllable at least this long is written \kf (0 = never)
     kf_gap_min_ms: int = 200  # ``gap_min_ms`` before a syllable that would be \kf
+    overlap_min_ms: int = 200  # a line may run into the next one if by more than this, else its end is cut
     split_pause_ms: int = 500  # a longer pause between words splits the line (0 = never)
     geminate_ratio: float = 1.5  # pause inside a geminate: only if longer than this x the first syllable (0 = off)
     mark_no_length: bool = True  # CHECK on a line with a sung syllable of 0 cs
@@ -249,13 +252,14 @@ def isotonic_increasing(y: np.ndarray) -> np.ndarray:
 
 
 def repair_times(lines: list[OutLine]) -> list[list[tuple[str, float, float, bool]]]:
-    """Per line: ``(text, start, end, is_gap)`` of the sung syllables with starts non-decreasing over the
-    whole song and ``start <= end``. Gap syllables of the input are dropped here (re-derived from times)."""
-    flat = [(li, s) for li, ln in enumerate(lines) for s in ln.syllables if not s.is_gap]
-    starts = isotonic_increasing(np.array([s.start_ms for _, s in flat], dtype=float))
-    out: list[list[tuple[str, float, float, bool]]] = [[] for _ in lines]
-    for (li, s), st in zip(flat, starts):
-        out[li].append((s.text, float(st), max(float(s.end_ms), float(st)), False))
+    """Per line: ``(text, start, end, is_gap)`` of the sung syllables with starts non-decreasing within the line
+    and ``start <= end``. Lines are not compared: one may start before the last one is over, or even before its
+    start. Gap syllables of the input are dropped here (re-derived from times)."""
+    out: list[list[tuple[str, float, float, bool]]] = []
+    for ln in lines:
+        sung = [s for s in ln.syllables if not s.is_gap]
+        starts = isotonic_increasing(np.array([s.start_ms for s in sung], dtype=float))
+        out.append([(s.text, float(st), max(float(s.end_ms), float(st)), False) for s, st in zip(sung, starts)])
     return out
 
 
@@ -348,8 +352,9 @@ def layout_lines(lines: list[OutLine], opt: WriteOptions | None = None) -> list[
             if starts[j] < starts[j - 1] + need:
                 starts[j] = starts[j - 1] + need
         last_end = max(last_end, starts[-1] + opt.min_syl_cs)
-        # never run into the next line's first syllable (shorten the last one), but keep its minimum
-        if next_first is not None and last_end > next_first:
+        # running a little into the next line's first syllable is an inexact end: shorten the last one, but keep its
+        # minimum. Running on for longer is a second voice
+        if next_first is not None and starts[-1] <= next_first < last_end <= next_first + to_cs(opt.overlap_min_ms):
             last_end = max(starts[-1] + opt.min_syl_cs, next_first)
         line_start = starts[0]
         lead = 0

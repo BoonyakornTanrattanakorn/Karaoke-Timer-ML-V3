@@ -21,7 +21,7 @@ import numpy as np
 
 from kugiri.config import DATA_DIR, KMBASE_DIR
 from kugiri.data.ass import parse_ass
-from kugiri.output.ass_writer import WriteOptions, repair_times, write_ass
+from kugiri.output.ass_writer import WriteOptions, repair_times, to_cs, write_ass
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -51,9 +51,12 @@ def main(argv: list[str] | None = None) -> int:
             pa = parse_ass(p)
             issues.update(pa.issues)
             got = [(s.text, s.start_ms) for ln in pa.lines for s in ln.syllables if not s.is_gap]
-            want = [(t, int(round(st))) for r in repair_times(ol) for t, st, _, _ in r]
+            rep = repair_times(ol)
             raw = np.array([s.start_ms for ln in ol for s in ln.syllables], float)
-            repaired += int((np.abs(raw - np.array([w[1] for w in want])) > 0.5).sum())
+            moved = np.array([st for r in rep for _, st, _, _ in r], float)
+            repaired += int((np.abs(raw - moved) > 0.5).sum())
+            # lines may overlap, and the parser sorts them by their start in the file
+            want = [(t, int(round(st))) for r in sorted(rep, key=lambda r: to_cs(r[0][1])) for t, st, _, _ in r]
             if len(got) != len(want):
                 n_text += len(want)
                 continue
