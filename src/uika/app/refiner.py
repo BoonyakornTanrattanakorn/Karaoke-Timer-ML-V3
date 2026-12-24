@@ -1,7 +1,7 @@
 """Which Stage B (fine timing) model to use, if any.
 
 Order: the explicit setting (option / ``UIKA_REFINER`` / settings file), the copy the app downloaded, then
-``data/refine/joint_v3_avg`` of a repository checkout. None of them: the app still times songs, with Stage A only,
+``data/refine/joint_duo`` of a repository checkout. None of them: the app still times songs, with Stage A only,
 and says so. The model is published by editing ``models.json`` (url, sha256, size): nothing here changes.
 """
 

@@ -7,7 +7,7 @@
 words are kept whole as English). Blank lines are ignored. The lyrics are split to KM-style syllables
 (:mod:`uika.output.syllabify`), the audio is decoded with ffmpeg, Stage A (NextFire, robust mode: no
 reference times exist here) times every syllable, Stage B (``--refine-model``, default
-``data/refine/joint_v3_avg/model.pt``) moves the boundaries, and :mod:`uika.output.ass_writer` writes the file.
+``data/refine/joint_duo/model.pt``) moves the boundaries, and :mod:`uika.output.ass_writer` writes the file.
 
 A song that looks like a total failure (Stage A failed, or the lyrics do not match) has every line marked CHECK in
 the Actor column. How sure the models are of single lines (``line_info``) is not written to the file; only the
@@ -38,7 +38,7 @@ from uika.output.ass_writer import (DEFAULT_LINE_STYLE, KM_OFF, LINE_KINDS, OutL
                                       add_prop_arguments, km_lines, props_from_args, write_ass)
 from uika.types import Line, Syllable
 
-DEFAULT_REFINE_MODEL = DATA_DIR / "refine" / "joint_v3_avg" / "model.pt"
+DEFAULT_REFINE_MODEL = DATA_DIR / "refine" / "joint_duo" / "model.pt"
 
 
 @dataclass

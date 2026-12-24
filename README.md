@@ -37,9 +37,9 @@ Or without the installer (steps 2 to 4 are the same for both):
    the program's parts, mostly PyTorch, the AI library. This is a **big download**: about 2.3 GB on Windows, 3.2 GB on
    Linux, 0.3 GB on a Mac. A text window shows the progress; leave it open. On Windows it closes by itself when Uika opens; on Linux and macOS it
    stays open while you use Uika.
-3. Uika's window then downloads its models **once, about 340 MB more** (first pick a **Models folder** if you do not
+3. Uika's window then downloads its models **once, about 350 MB more** (first pick a **Models folder** if you do not
    want them in the usual place, then press **Download**): the listening model (329 MB) and the
-   fine-timing model (10 MB); with a fast NVIDIA graphics card also the voice separator (141 MB, see "Difficult songs"); on Windows also ffmpeg (109 MB), skipped if you already have it.
+   fine-timing model (20 MB); with a fast NVIDIA graphics card also the voice separator (141 MB, see "Difficult songs"); on Windows also ffmpeg (109 MB), skipped if you already have it.
    Progress is shown; Cancel keeps what was downloaded, and the next start continues from there.
    After that, Uika works without internet. Keep 10 GB of disk space free on Windows and macOS, and 15 GB on Linux.
 4. Choose the song, paste the lyrics (or open a `.txt`), check where the file will be saved, press **Make karaoke**.

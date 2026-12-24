@@ -23,10 +23,10 @@
     "license": "GPL-3.0-or-later (gyan.dev 'essentials' build, https://www.gyan.dev/ffmpeg/builds/)"
   },
   "refiner": {
-    "name": "joint_v3_avg, 8 bits",
-    "local_dir": "refine/joint_v3_avg",
+    "name": "joint_duo (two models), 8 bits",
+    "local_dir": "refine/joint_duo",
     "files": [
-      {"name": "model.pt", "required": true, "url": "https://huggingface.co/boonyakorn-tan/kugiri/resolve/518ed8afe017ede3b58559867c8ffac7ec38a3f7/refiner.safetensors", "sha256": "69603cb98979cc58193a525a7539769a8598aff64f9ae15eee94e42f61b80aac", "size": 10489234}
+      {"name": "model.pt", "required": true, "url": "https://huggingface.co/boonyakorn-tan/kugiri/resolve/4727708732f99dbd4d262c29fe2585ddbf945bba/refiner-2.safetensors", "sha256": "da72eb3f386fc4002f457e16987a7ce4eac491d362b2bda1ed563a16a7566bb4", "size": 19921300}
     ]
   },
   "vocals": {

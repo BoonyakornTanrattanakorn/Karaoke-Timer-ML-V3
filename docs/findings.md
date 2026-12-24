@@ -1166,3 +1166,6 @@ two-model file (8 bit). "Try harder" is not included.
 
 Stopped before a result (`q18.sh`): six teachers instead of two (`teamkd`, stopped at about 5,500 of 10,000 steps, nothing saved), learning from the
 teachers only (`kd1`), and teaching the shipped model (`okd`). They are the most promising next steps.
+
+Published the same day: the two-model file (8 bit) is `refiner-2.safetensors` in `boonyakorn-tan/kugiri` (revision `4727708`), and `models.json` points to it.
+`refiner.safetensors` and `model.pt` stay there for earlier versions of the app.
