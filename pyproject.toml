@@ -1,6 +1,6 @@
 [project]
 name = "uika"
-version = "0.3.0"
+version = "0.3.1"
 description = "Coarse-to-fine mora alignment for Japanese karaoke"
 requires-python = ">=3.11,<3.12"
 license = "MIT"

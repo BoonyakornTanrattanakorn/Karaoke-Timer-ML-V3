@@ -3,7 +3,7 @@
 #   curl -LsSf https://github.com/BoonyakornTanrattanakorn/Karaoke-Timer-ML-V3/releases/latest/download/install.sh | sh
 # It downloads Uika into ~/.local/share/uika/app, adds it to the applications, and starts it.
 # Run a newer one to update. Options are passed on to uika.sh (--setup-only: install everything, open no window).
-VERSION=0.3.0
+VERSION=0.3.1
 URL="https://github.com/BoonyakornTanrattanakorn/Karaoke-Timer-ML-V3/archive/refs/tags/v$VERSION.tar.gz"
 
 fail() { printf '\n  %s\n' "$@"; exit 1; }

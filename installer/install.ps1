@@ -4,7 +4,7 @@
 & {
     $ErrorActionPreference = 'Stop'
     $ProgressPreference = 'SilentlyContinue'   # the progress bar makes Windows PowerShell download very slowly
-    $version = '0.3.0'
+    $version = '0.3.1'
     $url = "https://github.com/BoonyakornTanrattanakorn/Karaoke-Timer-ML-V3/archive/refs/tags/v$version.zip"
     $uikaHome = if ($env:UIKA_APP_HOME) { $env:UIKA_APP_HOME } else { Join-Path $env:LOCALAPPDATA 'Uika' }
     $app = Join-Path $uikaHome 'app'
