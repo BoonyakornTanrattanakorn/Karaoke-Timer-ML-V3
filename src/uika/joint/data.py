@@ -192,16 +192,17 @@ def perturbed(s: Song, rng: np.random.Generator, p: Perturb) -> tuple[np.ndarray
     return st, en, cf
 
 
-def collate(items: list[tuple], use_ssl: bool) -> dict[str, np.ndarray]:
+def collate(items: list[tuple], use_ssl: bool, chunk: int | None = None) -> dict[str, np.ndarray]:
     """``items``: (song, f0, unit indices, hyp_s, hyp_e, conf) -> padded batch arrays (8-bit audio)."""
+    chunk = chunk or CHUNK
     B = len(items)
     U = max(8, max(len(it[2]) for it in items))
     s0 = items[0][0]
-    mel = np.zeros((B, CHUNK, s0.mel.shape[1]), np.uint8)
-    em = np.full((B, CHUNK // 2, s0.em.shape[1]), 255, np.uint8)
+    mel = np.zeros((B, chunk, s0.mel.shape[1]), np.uint8)
+    em = np.full((B, chunk // 2, s0.em.shape[1]), 255, np.uint8)
     out = {"mel": mel, "em": em}
     if use_ssl:
-        ssl = out["ssl"] = np.full((B, CHUNK // 2, s0.ssl.shape[1]), 128, np.uint8)
+        ssl = out["ssl"] = np.full((B, chunk // 2, s0.ssl.shape[1]), 128, np.uint8)
     tok = np.zeros((B, U, MAX_TOK), np.int64)
     pos = np.zeros((B, U, 2), np.float32)  # Stage A start / end in frames from the chunk start
     ref = np.zeros((B, U, 2), np.float32)
@@ -210,7 +211,7 @@ def collate(items: list[tuple], use_ssl: bool) -> dict[str, np.ndarray]:
     mask = np.zeros((B, U), bool)
     alen = np.zeros(B, np.int64)
     for b, (s, f0, u, hs, he, cf) in enumerate(items):
-        n = min(CHUNK, s.frames - f0)
+        n = min(chunk, s.frames - f0)
         alen[b] = n
         mel[b, :n] = s.mel[f0:f0 + n]
         em[b, : n // 2] = s.em[f0 // 2 : (f0 + n) // 2]
@@ -246,31 +247,34 @@ def train_item(s: Song, rng: np.random.Generator, pert: Perturb | None) -> tuple
 LINE_MARGIN = 100  # frames of audio wanted on both sides of a line that is read off in one chunk
 
 
-def infer_items(s: Song, hop: int = CHUNK // 2) -> list[tuple[tuple, np.ndarray]]:
+def infer_items(s: Song, hop: int | None = None, chunk: int | None = None) -> list[tuple[tuple, np.ndarray]]:
     """Overlapping chunks covering the song. A line is read off as a whole in the chunk where it is most
     central; one that does not fit (very long, or torn apart by Stage A) syllable by syllable.
     Returns (item, positions within the item's units that belong to it)."""
-    n = max(1, int(np.ceil(max(0, s.frames - CHUNK) / hop)) + 1)
-    f0s = [min(i * hop, max(0, s.frames - CHUNK) // 2 * 2 + (0 if s.frames <= CHUNK else 0)) for i in range(n)]
+    chunk = chunk or CHUNK
+    hop = hop or chunk // 2
+    most = MAX_UNITS * chunk // CHUNK
+    n = max(1, int(np.ceil(max(0, s.frames - chunk) / hop)) + 1)
+    f0s = [min(i * hop, max(0, s.frames - chunk) // 2 * 2) for i in range(n)]
     f0s = sorted(set(f // 2 * 2 for f in f0s))
     h = np.clip(s.hyp_s / FRAME_MS, 0, s.frames - 1)
-    mid = np.array(f0s) + CHUNK / 2
+    mid = np.array(f0s) + chunk / 2
     own = np.abs(h[:, None] - mid[None]).argmin(1)
     for ln in np.unique(s.line):
         m = s.line == ln
         a, b = h[m].min(), h[m].max()
         i = int(np.abs((a + b) / 2 - mid).argmin())
-        if (i == 0 or a >= f0s[i] + LINE_MARGIN) and (i == len(mid) - 1 or b < f0s[i] + CHUNK - LINE_MARGIN):
+        if (i == 0 or a >= f0s[i] + LINE_MARGIN) and (i == len(mid) - 1 or b < f0s[i] + chunk - LINE_MARGIN):
             own[m] = i
     out = []
     for i, f0 in enumerate(f0s):
         if not (own == i).any():
             continue
-        u = np.flatnonzero((h >= f0) & (h < f0 + CHUNK))
-        if len(u) > MAX_UNITS:  # keep the ones read off here
+        u = np.flatnonzero((h >= f0) & (h < f0 + chunk))
+        if len(u) > most:  # keep the ones read off here
             c = np.flatnonzero(own[u] == i)
-            k = min(max(0, (c[0] + c[-1]) // 2 - MAX_UNITS // 2), len(u) - MAX_UNITS)
-            u = u[k:k + MAX_UNITS]
+            k = min(max(0, (c[0] + c[-1]) // 2 - most // 2), len(u) - most)
+            u = u[k:k + most]
         mine = np.flatnonzero(own[u] == i)
         out.append(((s, f0, u, s.hyp_s, s.hyp_e, s.conf), mine))
     return out

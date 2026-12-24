@@ -17,7 +17,7 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 
-from uika.joint.data import CHUNK, N_SCAL
+from uika.joint.data import N_SCAL
 
 
 def rope(x: torch.Tensor, pos: torch.Tensor, base: float) -> torch.Tensor:
@@ -151,7 +151,7 @@ class JointModel(nn.Module):
             w = tr[..., 0:1].clamp(-1.0, 6.0)
             dt = (pa[:, None, None] - b["pos"].float().transpose(1, 2)[..., None]).abs()
             peak = F.logsigmoid(tr[..., 1:2]) - dt * torch.exp(-w) - w - math.log(2.0)
-            flat = F.logsigmoid(-tr[..., 1:2]) - math.log(CHUNK)
+            flat = F.logsigmoid(-tr[..., 1:2]) - math.log(T)
             s = s + torch.logaddexp(peak, flat)
             pad = pa[:, None, None] >= b["alen"][:, None, None, None]
             return s.masked_fill(pad, -1e4).log_softmax(-1).transpose(1, 2)

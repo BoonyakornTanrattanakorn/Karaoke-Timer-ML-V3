@@ -55,24 +55,32 @@ def smooth(logp: np.ndarray, k: int = 2) -> np.ndarray:
     return np.log(np.maximum(c[:, 2 * k + 1:] - c[:, : -(2 * k + 1)], 1e-12))
 
 
+def least_error(logp: np.ndarray, first: float, cap: int = 50) -> float:
+    """The frame from ``first`` on with the least expected error, where a miss counts for at most ``cap`` frames."""
+    p = np.exp(logp.astype(np.float64))
+    p[np.arange(len(p)) < first] = 0.0
+    near = np.convolve(p, cap - np.abs(np.arange(-cap, cap + 1)))[cap:-cap]
+    near[np.arange(len(p)) < first] = -1.0
+    return float(near.argmax())
+
+
 def decode_line(ls: np.ndarray, le: np.ndarray, half: int = 30) -> tuple[np.ndarray, np.ndarray]:
     """``ls``/``le`` [n, T] log-probs of the starts / ends of one line's syllables -> frames (fractional).
-    Starts increase, ends lie between their own start and the next one."""
+    Starts increase, ends lie between their own start and the next one. Hand timings of a line's last end vary a lot, so
+    that one is placed by least expected error instead of at the peak."""
     n = len(ls)
     s = window_median(ls, order_path(smooth(ls)), half)
     s = np.maximum.accumulate(s)
     t = np.arange(ls.shape[1])
     e = np.zeros(n)
     sm = smooth(le)
-    for i in range(n):
+    e[-1] = max(least_error(le[-1], s[-1]), s[-1])
+    for i in range(n - 1):
         m = sm[i].copy()
         m[t < s[i]] = -1e9
-        if i + 1 < n:
-            m[t > np.ceil(s[i + 1])] = -1e9
+        m[t > np.ceil(s[i + 1])] = -1e9
         e[i] = window_median(le[i:i + 1], np.array([m.argmax()]), half)[0]
-        e[i] = max(e[i], s[i])
-        if i + 1 < n:
-            e[i] = min(e[i], s[i + 1])
+        e[i] = min(max(e[i], s[i]), s[i + 1])
     return s, e
 
 

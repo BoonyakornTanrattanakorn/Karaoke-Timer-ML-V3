@@ -20,7 +20,7 @@ import numpy as np
 from uika.output import adapter
 from uika.types import Line
 
-SONG_DOUBT = 0.3  # a line counts as doubted for the song if a start is wrong with at least this probability
+SONG_DOUBT = 0.25  # a line counts as doubted for the song if a start is wrong with at least this probability
 SONG_SHARE = 0.045  # share of such lines that makes a second try worth it: about a quarter of the songs
 LINE_DOUBT = 0.05  # only lines with at least this much doubt may change
 SHARES = (0.5, 1.0)  # weight of the voice alone against the full mix

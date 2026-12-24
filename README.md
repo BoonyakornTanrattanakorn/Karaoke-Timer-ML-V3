@@ -154,7 +154,7 @@ uv run python -m uika.output.time_song --audio song.flac --lyrics lyrics.txt --o
 # Stage A run (writes hypotheses + emissions to data/runs/<name>/); --mode global is the plain baseline
 uv run python -m uika.eval.run --run-name pilot_global_v2 --audio-source mix --mode robust --save-emissions
 
-# Stage B, current model (src/uika/joint/): reads 25 s of audio together with the lyrics.
+# Stage B, current model (src/uika/joint/): reads 25 s (and again 51 s) of audio together with the lyrics.
 # 1. Hidden states of the Stage A model for the validation songs (about 270x real time on a 3070 Ti)
 uv run python -m uika.joint.ssl --kids-file val.txt
 # 2. Pack all training songs: about 8.5 MB per song. Two --out folders on two disks make reading faster. Resumable.

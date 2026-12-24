@@ -58,6 +58,13 @@ def test_decode_line_ends_between_starts():
     assert e[0] == pytest.approx(90, abs=0.1) and e[1] <= s[2] and e[2] == pytest.approx(180, abs=0.1)
 
 
+def test_least_error_prefers_the_bigger_group_over_the_highest_peak():
+    p = np.full(400, 1e-9)
+    p[100], p[300:310] = 0.2, 0.08
+    assert 300 <= K.least_error(np.log(p), 0) < 310
+    assert K.least_error(np.log(p), 350) >= 350
+
+
 def test_infer_items_cover_every_syllable_once():
     s = fake_song(n=90, seconds=100)
     seen = np.concatenate([it[2][m] for it, m in D.infer_items(s)])
@@ -212,3 +219,41 @@ def test_song_features_reuse_what_the_emitter_kept():
     assert f.shape == (50, S.DIM * len(S.LAYERS)) and f.dtype == np.uint8 and e.kept is None
     want = np.clip(pca["proj_6"].sum(0), -5.1, 5.08)
     assert np.abs(S.decode(f)[0, : S.DIM] - want).max() < 0.021
+
+
+def test_mean_of_runs_that_cut_the_song_differently():
+    from uika.joint import infer as I
+
+    a = np.log(np.full((1, 2, 10), 0.1, np.float32))
+    b = np.full((1, 2, 20), -30.0, np.float32)
+    b[:, :, 13] = 0.0  # sure of frame 13 of its chunk, which starts 8 frames earlier
+    f0, u, lp = I.mean_prob([[(8, np.array([0]), a)], [(0, np.array([0]), b)]])[0]
+    p = np.exp(lp)
+    assert f0 == 8 and np.allclose(p.sum(-1), 1) and np.allclose(p[0, :, 5], 0.55) and np.allclose(p[0, :, 4], 0.05)
+
+
+@pytest.mark.parametrize("seconds,n", [(12.0, 12), (130.0, 150)])
+def test_mean_of_four_runs(seconds, n):
+    torch = pytest.importorskip("torch")
+    from uika.joint import infer as I
+    from uika.joint.model import JointModel
+
+    torch.manual_seed(0)
+    s = fake_song(n=n, seconds=seconds)
+    m = JointModel(len(D.token_table()), n_em=5, n_ssl=16, d=32, heads=2, layers=1, kernel=5).eval()
+    for chunk in (D.CHUNK, 2 * D.CHUNK):  # every syllable once, whatever the length
+        got = np.concatenate([it[2][mine] for it, mine in D.infer_items(s, chunk=chunk)])
+        assert sorted(got) == list(range(n))
+    seen = []
+    st, en, bad = I.predict_as_set([m], s, "cpu", {}, seen.append)
+    assert seen == sorted(seen) and seen[-1] == 1.0
+    assert len(st) == n and np.isfinite(st).all() and np.isfinite(en).all() and ((bad >= 0) & (bad <= 1)).all()
+    # the same weights twice are the same model; other weights share the runs; three are refused
+    other = JointModel(len(D.token_table()), n_em=5, n_ssl=16, d=32, heads=2, layers=1, kernel=5).eval()
+    assert np.allclose(I.predict_mean([m, m], s, "cpu")[0], st)
+    assert not np.allclose(I.predict_mean([m, other], s, "cpu")[2], bad)
+    with pytest.raises(ValueError):
+        I.predict_mean([m, m, m], s, "cpu")
+    assert np.allclose(I.predict_as_set([m], s, "cpu", {"doubt_power": 2})[2], bad**2)
+    one, _, _ = I.predict_as_set([m], s, "cpu", {"passes": 1})  # a file that names its passes is run as before
+    assert (one == I.predict([m], s, "cpu")[0]).all()

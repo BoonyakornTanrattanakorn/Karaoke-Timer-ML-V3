@@ -90,6 +90,58 @@ def export(src: list[Path], out: Path, infer: dict | None = None, note: str = ""
                 "pca": {k: torch.from_numpy(v) for k, v in z.items()}}, out)
 
 
+def mean_prob(runs: list[list[tuple]]) -> list[tuple]:
+    """Mean of the probabilities of several runs over one song, on the chunks of the first run. The others may have
+    cut the song differently."""
+    at = [{int(k): (f0, lp[i]) for f0, u, lp in r for i, k in enumerate(u)} for r in runs[1:]]
+    out = []
+    for f0, u, lp in runs[0]:
+        p = np.exp(lp, dtype=np.float64)
+        T = lp.shape[2]
+        for other in at:
+            for i, k in enumerate(u):
+                g, q = other[int(k)]
+                a, b = max(0, f0 - g), min(q.shape[1], f0 - g + T)
+                if b > a:
+                    p[i, :, a - (f0 - g):b - (f0 - g)] += np.exp(q[:, a:b])
+        p = p / len(runs) + 1e-12
+        out.append((f0, u, np.log(p / p.sum(-1, keepdims=True)).astype(np.float32)))
+    return out
+
+
+def predict_mean(models, song: D.Song, device: str, progress=None) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Like :func:`predict`, from four runs: the song in chunks of the usual length and of twice that length, and
+    each of the two again from its own answer. Two weight sets share the four runs, one takes each length. Both
+    confirmed on unseen songs: docs/findings.md, "Average of four runs" and "Two models share the four runs"."""
+    from uika.joint.train import decode_song, p_off, predict_song
+
+    if len(models) > 2:
+        raise ValueError("the mean of four runs takes one or two weight sets")
+    first, second = [], []
+    for i, (m, chunk) in enumerate(((models[0], D.CHUNK), (models[-1], 2 * D.CHUNK))):
+        def run(s: D.Song, k: int) -> list[tuple]:
+            sub = None if progress is None else (lambda f: progress((k + f) / 4))
+            return predict_song(m, s, device, use_ssl=m.ssl is not None, progress=sub, chunk=chunk,
+                                batch=8 * D.CHUNK // chunk)
+
+        first.append(run(song, 2 * i))
+        st, en = decode_song(song, first[-1])
+        second.append(run(replace(song, hyp_s=st.astype(np.float32), hyp_e=en.astype(np.float32)), 2 * i + 1))
+    mix = mean_prob(first + second)
+    st, en = decode_song(song, mix)
+    return st, en, p_off(song, mix, st)
+
+
+def predict_as_set(models, song: D.Song, device: str, setting: dict, progress=None):
+    """The way the model file asks for: a number of ``passes``, otherwise the mean of four runs. ``doubt_power`` puts the
+    doubt of models that are less sure of themselves on the scale the limits (``LINE_CHECK`` and others) were set for."""
+    if "passes" in setting:
+        st, en, bad = predict(models, song, device, int(setting["passes"]), progress)
+    else:
+        st, en, bad = predict_mean(models, song, device, progress)
+    return st, en, bad ** float(setting.get("doubt_power", 1.0))
+
+
 def predict(models, song: D.Song, device: str, passes: int = 1,
             progress=None) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """(start, end) in ms and the probability that the start is more than 200 ms off. A second pass looks
@@ -115,9 +167,9 @@ def predict(models, song: D.Song, device: str, passes: int = 1,
 
 
 # The probabilities are well calibrated (200 validation songs: 93% said, 92% true), so these are plain choices.
-# Lines marked at 0.1: 14% of all, among them 77% of the lines with a start over 200 ms off (Stage A's own flags:
-# 30% for 82%).
-LINE_CHECK = 0.1
+# A single run at 0.1 marked 14% of all lines, among them 77% of the lines with a start over 200 ms off (Stage A's own
+# flags: 30% for 82%). The mean of four runs is a little surer of itself: 0.085 marks as many lines as 0.1 did.
+LINE_CHECK = 0.085
 SYL_CHECK = 0.2
 
 
@@ -148,7 +200,7 @@ def refine(models, ck: dict, lines, res, emission: np.ndarray, mel5: np.ndarray,
         raise ValueError(f"{len(res.hyps)} hypotheses for {len(st)} syllables")
     song = D.make_song("adhoc", lines, res, D.pack_mel(mel5), D.pack_em(emission), hidden, D.token_table(), st,
                        (res.audio_dur_s or len(mel5) * 0.005) * 1000.0)
-    return apply_result(res, *predict(models, song, device, int(ck.get("infer", {}).get("passes", 1)), progress))
+    return apply_result(res, *predict_as_set(models, song, device, ck.get("infer") or {}, progress))
 
 
 def refine_run(base_run: Path, out_run: Path, kids: list[str], model_path: Path, device: str = "cuda",
@@ -160,11 +212,11 @@ def refine_run(base_run: Path, out_run: Path, kids: list[str], model_path: Path,
     from uika.joint.ssl import SSL_DIR
 
     models, ck = load_model(model_path, device)
-    passes = int(ck.get("infer", {}).get("passes", 1)) if passes is None else passes
+    setting = (ck.get("infer") or {}) if passes is None else {"passes": passes}
     base_cfg = json.loads((base_run / "run_config.json").read_text(encoding="utf-8"))
     out_run.mkdir(parents=True, exist_ok=True)
     cfg: dict[str, Any] = {"mode": base_cfg.get("mode", "robust"), "audio_source": "mix", "model": f"uika-joint:{model_path.parent.name}",
-                           "snap_ends": base_cfg.get("snap_ends", True), "device": device, "base_run": base_run.name, "passes": passes}
+                           "snap_ends": base_cfg.get("snap_ends", True), "device": device, "base_run": base_run.name, "passes": setting.get("passes", "mean of 4")}
     (out_run / "run_config.json").write_text(json.dumps(cfg, indent=1), encoding="utf-8")
     table, scores, rows, extra = D.token_table(), [], [], {}
     for n, kid in enumerate(kids, 1):
@@ -174,7 +226,7 @@ def refine_run(base_run: Path, out_run: Path, kids: list[str], model_path: Path,
             res = load_result(base_run / f"{kid}.json")
             try:
                 song = D.load_song(kid, base_run, ssl_dir=(ssl_dir or SSL_DIR) if models[0].ssl is not None else None, table=table)
-                res = apply_result(res, *predict(models, song, device, passes))
+                res = apply_result(res, *predict_as_set(models, song, device, setting))
             except Exception as e:  # never lose a song: keep Stage A and say so
                 err = f"kept Stage A: {type(e).__name__}: {e}"
             save_result(res, out_run / f"{kid}.json")

@@ -112,16 +112,17 @@ def to_device(b: dict, device: str) -> dict:
     return out
 
 
-def predict_song(model, s: D.Song, device: str, *, use_ssl: bool, batch: int = 8, progress=None) -> list[tuple]:
+def predict_song(model, s: D.Song, device: str, *, use_ssl: bool, batch: int = 8, progress=None,
+                 chunk: int | None = None) -> list[tuple]:
     """[(f0, unit ids, log-probs [n, 2, T])] for the chunks of one song, every unit once. ``progress(f)``: the
-    share of the batches done (it changes nothing in the result)."""
+    share of the batches done (it changes nothing in the result). ``chunk``: frames heard at once."""
     import torch
 
-    items = D.infer_items(s)
+    items = D.infer_items(s, chunk=chunk)
     out = []
     for a in range(0, len(items), batch):
         part = items[a:a + batch]
-        b = to_device(D.collate([it for it, _ in part], use_ssl), device)
+        b = to_device(D.collate([it for it, _ in part], use_ssl, chunk), device)
         with torch.inference_mode(), torch.autocast(device, torch.bfloat16, enabled=device == "cuda"):
             lp = model(b)
         for i, (it, mine) in enumerate(part):

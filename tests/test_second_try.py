@@ -25,7 +25,7 @@ def starts(res):
 
 
 def test_only_songs_with_enough_doubted_lines_get_a_second_try():
-    assert ST.worth_it(result([0] * 20, [0.31] + [0.0] * 19)) and not ST.worth_it(result([0] * 20, [0.3] * 20))
+    assert ST.worth_it(result([0] * 20, [0.26] + [0.0] * 19)) and not ST.worth_it(result([0] * 20, [0.25] * 20))
     assert not ST.worth_it(result([0] * 30, [0.9] + [0.0] * 29))
     assert not ST.worth_it(result([], []))
 
