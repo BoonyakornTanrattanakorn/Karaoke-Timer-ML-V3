@@ -56,6 +56,8 @@ torch = [
     { index = "pytorch-cu132", extra = "cuda", marker = "sys_platform != 'darwin'" },
     { index = "pytorch-cu132", extra = "ml", marker = "sys_platform != 'darwin'" },
 ]
+# On Linux the torchaudio from PyPI needs the NVIDIA libraries
+torchaudio = { index = "pytorch-cpu", extra = "cpu", marker = "sys_platform != 'darwin'" }
 yohane = { git = "https://github.com/Japan7/yohane" }
 
 [[tool.uv.index]]
