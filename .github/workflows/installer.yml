@@ -1,34 +1,68 @@
 name: installer
 
-# The installers download the released version, so they can only be tested once it is released
+# install.sh downloads the released version, so it can only be tested once it is released. The Windows setup holds the
+# program: it is built and tried out here, and attached to the release.
 on:
   release:
     types: [published]
+  push:
+    paths: ["installer/uika.iss", "Uika.cmd", ".github/workflows/installer.yml"]
   workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write  # to attach the setup to the release
+    env:
+      GH_TOKEN: ${{ github.token }}
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v5
+      - name: Build Uika-Setup.exe
+        run: |
+          gh release download is-6_7_4 -R jrsoftware/issrc -D inno -p "innosetup-6.7.4.exe"
+          if ((Get-FileHash inno/innosetup-6.7.4.exe).Hash -ne 'A549929319F9120716677C685535CA4671E4B937B5FDC87E2585F32D8EB30E8C') { throw 'not the expected file' }
+          Start-Process -Wait inno/innosetup-6.7.4.exe "/PORTABLE=1 /VERYSILENT /CURRENTUSER /DIR=$PWD\inno\app"
+          inno/app/ISCC.exe /Q installer/uika.iss
+          if ($LASTEXITCODE) { exit 1 }
+      - name: Install, start and uninstall it
+        run: |
+          $app = "$env:RUNNER_TEMP\my apps\Uika"; $data = "$env:RUNNER_TEMP\カラオケ uika"
+          $p = Start-Process -Wait -PassThru installer/out/Uika-Setup.exe "/VERYSILENT /SUPPRESSMSGBOXES /DIR=`"$app`" /HOME=`"$data`" /BUILD=cpu"
+          if ($p.ExitCode) { exit 1 }
+          cmd /c "`"$app\Uika.cmd`" --setup-only"
+          if ($LASTEXITCODE) { exit 1 }
+          if (-not (Test-Path "$data\models\aligner")) { throw 'the models are not in the chosen folder' }
+          $env:UIKA_APP_HOME = $data
+          & "$app\.venv\Scripts\python.exe" scripts/smoke_test.py out
+          if ($LASTEXITCODE) { exit 1 }
+          Start-Process -Wait "$app\unins000.exe" "/VERYSILENT /SUPPRESSMSGBOXES"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Uika-Setup
+          path: installer/out/Uika-Setup.exe
+      - name: Attach it to the release
+        if: github.event_name == 'release'
+        run: gh release upload "${{ github.event.release.tag_name }}" installer/out/Uika-Setup.exe --clobber
+
   installer:
+    if: github.event_name != 'push'
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: [ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v5
       - name: Linux, macOS
-        if: runner.os != 'Windows'
         run: |
           sh installer/install.sh --setup-only
           "$HOME/.local/share/uika/app/.venv/bin/python" scripts/smoke_test.py out --device cpu
-      - name: Windows
-        if: runner.os == 'Windows'
-        shell: powershell
-        env:
-          UIKA_NO_START: "1"
-        run: |
-          & installer\install.ps1
-          if (-not (Test-Path "$env:LOCALAPPDATA\Uika\app\Uika.cmd")) { exit 1 }

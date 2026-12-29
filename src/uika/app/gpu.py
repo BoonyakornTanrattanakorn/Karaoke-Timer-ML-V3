@@ -3,6 +3,7 @@ loading Torch, which takes seconds itself."""
 
 from __future__ import annotations
 
+import importlib.metadata
 import shutil
 import subprocess
 from functools import lru_cache
@@ -11,8 +12,18 @@ MIN_MEMORY_MB = 5900  # a "6 GB" card reports a little less than 6144; the separ
 MIN_COMPUTE = 7.5  # RTX 20 / GTX 16 series: older cards are not supported by the PyTorch build of the app
 
 
+def cpu_build() -> bool:
+    """Is the PyTorch without graphics card support installed (the "processor only" version of the app)?"""
+    try:
+        return importlib.metadata.version("torch").endswith("+cpu")
+    except importlib.metadata.PackageNotFoundError:
+        return False
+
+
 @lru_cache(maxsize=1)
 def fast_gpu() -> bool:
+    if cpu_build():
+        return False
     exe = shutil.which("nvidia-smi")
     if not exe:
         return False

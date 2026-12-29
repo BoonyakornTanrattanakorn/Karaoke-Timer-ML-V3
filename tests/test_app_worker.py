@@ -249,10 +249,16 @@ def test_resolve_device_without_torch_cuda(monkeypatch):
     monkeypatch.undo()
     torch = pytest.importorskip("torch")
     monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+    monkeypatch.setattr(W, "cpu_build", lambda: False)
     assert W.resolve_device("cpu") == ("cpu", "")
     dev, note = W.resolve_device("auto")
     assert dev == "cpu" and "CPU" in note
     with pytest.raises(UserError) as e:
+        W.resolve_device("gpu")
+    assert e.value.kind == "gpu"
+    monkeypatch.setattr(W, "cpu_build", lambda: True)  # "processor only" was chosen at the installation
+    assert W.resolve_device("auto") == ("cpu", "")
+    with pytest.raises(UserError, match="processor only") as e:
         W.resolve_device("gpu")
     assert e.value.kind == "gpu"
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)

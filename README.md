@@ -18,9 +18,24 @@ It downloads Uika, adds it to your applications and starts it; run a newer insta
 Up to version 0.2.1 the app was called Kugiri. The newer installer replaces it, and your downloaded models and settings are
 kept.
 
-- **Windows:** download `install.ps1`, right-click it and choose **Run with PowerShell**.
+- **Windows:** download **`Uika-Setup.exe`** and double-click it. It asks which version you want (see below), where to put
+  the program, and where to keep the models and caches, and shows the disk space each of them needs. Windows may say
+  "Windows protected your PC", because the file is not signed: choose **More info**, then **Run anyway**. Uninstall it like any
+  other program, in Windows' **Settings → Apps**.
 - **Linux, macOS:** open a terminal and paste
   `curl -LsSf https://github.com/BoonyakornTanrattanakorn/Karaoke-Timer-ML-V3/releases/latest/download/install.sh | sh`
+
+**Graphics card or processor?** On Windows and Linux there are two versions. Both give the same quality; the processor
+version is much smaller. Without an NVIDIA card that Uika can use (RTX 20 / GTX 16 series or newer) take the processor version;
+the setup has already selected the one that fits your PC.
+
+| | To download | Disk space | A 4-minute song takes |
+|---|---|---|---|
+| **NVIDIA graphics card** | 2.9 GB (Linux: 3.8 GB) | 4.5 GB (Linux: 7 GB) | about 20 seconds |
+| **Processor only** | 0.8 GB (Linux: 0.9 GB) | 1.7 GB (Linux: 2 GB) | 1 to 2 minutes on a recent processor, longer on an old one |
+
+The numbers include the models. To change your mind later, run `Uika-Setup.exe` again; without it, delete the file
+`uika-build.txt` in the program's folder and start Uika.
 
 Or without the installer (steps 2 to 4 are the same for both):
 
@@ -34,17 +49,15 @@ Or without the installer (steps 2 to 4 are the same for both):
      window and press Enter. (Double-clicking `Uika.command` does the same, but macOS blocks downloaded files of
      this kind until you allow them in System Settings → Privacy & Security.)
 2. The first time, it installs `uv` (a small tool, for your account only, no administrator rights) and then
-   the program's parts, mostly PyTorch, the AI library. This is a **big download**: about 2.3 GB on Windows, 3.2 GB on
-   Linux, 0.3 GB on a Mac. A text window shows the progress; leave it open. On Windows it closes by itself when Uika opens; on Linux and macOS it
+   the program's parts, mostly PyTorch, the AI library (0.3 GB on a Mac, see the table above for the others). A text window shows the progress; leave it open. On Windows it closes by itself when Uika opens; on Linux and macOS it
    stays open while you use Uika.
 3. Uika's window then downloads its models **once, about 350 MB more** (first pick a **Models folder** if you do not
    want them in the usual place, then press **Download**): the listening model (329 MB) and the
    fine-timing model (20 MB); with a fast NVIDIA graphics card also the voice separator (141 MB, see "Difficult songs"); on Windows also ffmpeg (109 MB), skipped if you already have it.
    Progress is shown; Cancel keeps what was downloaded, and the next start continues from there.
-   After that, Uika works without internet. Keep 10 GB of disk space free on Windows and macOS, and 15 GB on Linux.
+   After that, Uika works without internet. While it is being installed it can need up to twice the disk space of the table.
 4. Choose the song, paste the lyrics (or open a `.txt`), check where the file will be saved, press **Make karaoke**.
-   It takes a few minutes per song on an ordinary processor; an NVIDIA graphics card makes it faster
-   (the same program runs on both, **Settings…** has "Run on").
+   With the graphics card version, **Settings…** has "Run on" to use the processor for a song.
 5. The `.ass` file **plays directly** in mpv, VLC and other players that show subtitles (load it next to the video:
    each line appears a little early, fades in and the words fill with colour as they are sung), and opens in
    [Aegisub](https://aegisub.org/) for checking.
@@ -98,7 +111,7 @@ the instruments out, listens again to the voice alone, and gives each doubtful l
 download (141 MB) and 5 to 15 seconds more for such a song on a graphics card; without one, about four times the length of the
 song. It is on at first if your PC has an NVIDIA card with 6 GB or more (GTX 16 / RTX 20 series or newer), and off otherwise. It repairs some lines, not all.
 
-**Your files** are in `%LOCALAPPDATA%\Uika` on Windows and `~/.local/share/uika` on Linux and macOS (set `UIKA_APP_HOME` to use another folder; delete the folder to remove
+**Your files** are in `%LOCALAPPDATA%\Uika` on Windows (or the folder you chose in the setup) and `~/.local/share/uika` on Linux and macOS (set `UIKA_APP_HOME` to use another folder; delete the folder to remove
 everything it downloaded). The models can be in another folder, for example on a bigger drive: **Change…** next to **Models folder**, on the first
 start or later in **Settings…**, which moves what is already downloaded. Delete that folder too when you remove the app. The program's parts stay
 where they are. If something goes wrong the window says what, and details are in `uika-app.log` there.
@@ -106,7 +119,9 @@ where they are. If something goes wrong the window says what, and details are in
 Without a window (for testing): `python -m uika.app --song S --lyrics L --out O.ass [--device cpu] [--try-harder] [--verbose]
 [--title T] [--timing-by NAME] [--original-script ...] [--synch-point ...] [--updated-by ...] [--update-details ...]`;
 `--verbose` prints the same details as "Show details".
-For developers: `uv sync` still gives the full environment below; the app uses the `app` extra.
+For developers: `uv sync` still gives the full environment below; the app uses the `app` extra with `cpu` or `cuda`. The Windows
+setup is `installer/uika.iss`, built with [Inno Setup](https://jrsoftware.org/isinfo.php); publishing a release builds it and
+attaches it (`.github/workflows/installer.yml`).
 
 ## Setup
 
@@ -155,7 +170,7 @@ uv run python -m uika.output.time_song --audio song.flac --lyrics lyrics.txt --o
 uv run python -m uika.eval.run --run-name pilot_global_v2 --audio-source mix --mode robust --save-emissions
 
 # Stage B, current model (src/uika/joint/): reads 25 s (and again 51 s) of audio together with the lyrics.
-# 1. Hidden states of the Stage A model for the validation songs (about 270x real time on a 3070 Ti)
+# 1. Hidden states of the Stage A model for the validation songs (about 270x real time)
 uv run python -m uika.joint.ssl --kids-file val.txt
 # 2. Pack all training songs: about 8.5 MB per song. Two --out folders on two disks make reading faster. Resumable.
 uv run python -m uika.joint.pack --kids-file train.txt --out data/refine/pack/v1 /other/disk/pack/v1

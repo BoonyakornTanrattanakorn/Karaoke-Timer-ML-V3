@@ -30,12 +30,10 @@ jobs:
       - name: Launcher (Linux, macOS)
         if: runner.os != 'Windows'
         run: sh uika.sh --setup-only
-      - name: The same steps on Windows
+      - name: Launcher (Windows)
         if: runner.os == 'Windows'
-        run: |
-          pip install uv
-          uv sync --frozen --no-dev --extra app
-          .venv/Scripts/python -m uika.app --setup-only
+        shell: cmd
+        run: Uika.cmd --setup-only
 
       - name: Time a synthetic song on the processor
         run: |
@@ -45,7 +43,7 @@ jobs:
 
       - name: Tests
         run: |
-          export PATH="$HOME/.local/share/uika/uv:$PATH"
+          export PATH="$HOME/.local/share/uika/uv:$(cygpath "${LOCALAPPDATA:-}" 2>/dev/null)/Uika/uv:$PATH"
           uv sync --frozen --inexact --extra app --extra ml
           if [ "$RUNNER_OS" = Linux ]; then
             sudo apt-get install -y -q xvfb >/dev/null

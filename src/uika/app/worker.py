@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import logging
 import queue
+import sys
 import threading
 import time
 import traceback
@@ -28,6 +29,7 @@ from pathlib import Path
 from typing import Any
 
 from uika.app.errors import Cancelled, UserError
+from uika.app.gpu import cpu_build
 from uika.output.ass_writer import ScriptProps
 
 STAGES = ("Starting up", "Reading the song", "Listening to the song", "Working out the timing", "Saving the file")
@@ -220,6 +222,10 @@ def is_gpu_problem(text: str) -> bool:
     return any(w in t for w in GPU_WORDS)
 
 
+HOW_TO_CHANGE = ("run Uika's setup again and choose the graphics card." if sys.platform == "win32" else
+                 "delete uika-build.txt in Uika's program folder and start Uika again.")
+
+
 def resolve_device(choice: str) -> tuple[str, str]:
     """'auto' | 'gpu' | 'cpu' -> ('cuda' | 'cpu', note). Raises UserError(kind='gpu') if a GPU was demanded and
     is not there."""
@@ -230,6 +236,11 @@ def resolve_device(choice: str) -> tuple[str, str]:
     has = torch.cuda.is_available()
     if has:
         return "cuda", ""
+    if cpu_build():  # chosen when it was installed, so "auto" needs no note
+        if choice == "gpu":
+            raise UserError('The "processor only" version of Uika is installed, so the graphics card cannot be used. '
+                            f"To change that, {HOW_TO_CHANGE}", "gpu")
+        return "cpu", ""
     if choice == "gpu":
         raise UserError("No usable graphics card was found for Torch, so the GPU cannot be used.", "gpu")
     return "cpu", "No usable graphics card found; using the CPU."

@@ -21,11 +21,10 @@ ml = [
     "yohane",  # baseline (MIT): NextFire forced aligner
 ]
 sep = ["audio-separator[gpu]>=0.30"]
-# The desktop app (src/uika/app, launched by Uika.cmd / uika.sh). Same torch / transformers pins as "ml", but without
-# yohane (a git dependency: the end user has no git) -- nextfire.py has built-in fallbacks for the two yohane helpers.
+# The desktop app (src/uika/app, launched by Uika.cmd / uika.sh), together with one of "cpu" and "cuda" below. Same
+# transformers pin as "ml", but without yohane (a git dependency: the end user has no git) -- nextfire.py has built-in
+# fallbacks for the two yohane helpers.
 app = [
-    "torch==2.15.0",
-    "torchaudio==2.11.1",
     "transformers>=5,<6",
     "cutlet>=0.5,<1",  # kanji -> romaji (MIT; pulls fugashi, jaconv, mojimoji)
     "unidic-lite>=1.0.8,<2",  # dictionary for it (package MIT, UniDic data BSD-3-Clause)
@@ -33,6 +32,9 @@ app = [
     # brings an ffmpeg program along on Linux and macOS; on Windows the app downloads one itself (models.json)
     "imageio-ffmpeg>=0.6,<1; sys_platform != 'win32'",
 ]
+# PyTorch for the app, same pins as "ml". On Windows "cpu" is a download of 0.1 GB, "cuda" (NVIDIA cards) one of 2.1 GB.
+cpu = ["torch==2.15.0", "torchaudio==2.11.1"]
+cuda = ["torch==2.15.0", "torchaudio==2.11.1"]
 
 [dependency-groups]
 dev = [
@@ -40,14 +42,30 @@ dev = [
     "pytest>=8",
 ]
 
+[tool.uv]
+conflicts = [
+    [{ extra = "cpu" }, { extra = "cuda" }],
+    [{ extra = "cpu" }, { extra = "ml" }],
+    [{ extra = "cpu" }, { extra = "sep" }],
+]
+
 [tool.uv.sources]
 # macOS: the ordinary build from PyPI (Apple Silicon only)
-torch = { index = "pytorch-cu132", marker = "sys_platform != 'darwin'" }
+torch = [
+    { index = "pytorch-cpu", extra = "cpu", marker = "sys_platform != 'darwin'" },
+    { index = "pytorch-cu132", extra = "cuda", marker = "sys_platform != 'darwin'" },
+    { index = "pytorch-cu132", extra = "ml", marker = "sys_platform != 'darwin'" },
+]
 yohane = { git = "https://github.com/Japan7/yohane" }
 
 [[tool.uv.index]]
 name = "pytorch-cu132"
 url = "https://download.pytorch.org/whl/cu132"
+explicit = true
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
 explicit = true
 
 [build-system]

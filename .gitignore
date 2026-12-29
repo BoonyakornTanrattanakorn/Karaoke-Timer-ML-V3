@@ -11,3 +11,4 @@ __pycache__/
 *.webm
 *.mkv
 .env
+/installer/out/

@@ -19,6 +19,8 @@ def test_which_cards_are_fast_enough(answer, ok):
 
 
 def test_no_driver_or_a_broken_one_means_no(monkeypatch):
+    monkeypatch.setattr(gpu, "cpu_build", lambda: False)
+
     def ask(which, run):
         ASK.cache_clear()
         monkeypatch.setattr(gpu.shutil, "which", lambda n: which)
@@ -33,6 +35,8 @@ def test_no_driver_or_a_broken_one_means_no(monkeypatch):
         assert ask("nvidia-smi", slow) is False
         assert ask("nvidia-smi", lambda *a, **k: types.SimpleNamespace(returncode=9, stdout="8192, 8.6")) is False
         assert ask("nvidia-smi", lambda *a, **k: types.SimpleNamespace(returncode=0, stdout="8192, 8.6")) is True
+        monkeypatch.setattr(gpu, "cpu_build", lambda: True)  # the card is there, but this version cannot use it
+        assert ask("nvidia-smi", lambda *a, **k: types.SimpleNamespace(returncode=0, stdout="8192, 8.6")) is False
     finally:
         ASK.cache_clear()
 
