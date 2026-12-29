@@ -15,8 +15,13 @@ AppPublisher=Uika
 AppPublisherURL=https://github.com/BoonyakornTanrattanakorn/Karaoke-Timer-ML-V3
 DefaultDirName={code:DefaultApp}
 DisableDirPage=no
+; the folder of an earlier Uika is no surprise, and OwnFolder below keeps out of folders with other things in them
+DirExistsWarning=no
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
+; Uika.cmd, started at the end, would inherit it, and it forbids the folder link uv makes for Python (error 448). It protects
+; only setups with administrator rights.
+RedirectionGuard=no
 ArchitecturesAllowed=x64compatible
 ; also needed to see nvidia-smi, which 32-bit programs cannot
 ArchitecturesInstallIn64BitMode=x64compatible

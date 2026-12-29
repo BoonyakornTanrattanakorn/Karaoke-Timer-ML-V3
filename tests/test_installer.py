@@ -23,3 +23,8 @@ def test_both_pytorch_builds_are_locked_for_windows_and_linux():
     for build in ("cpu", "cu132"):
         for system in ("win_amd64", "manylinux_2_28_x86_64"):
             assert re.search(rf"whl/{build}/torch-[\d.]+%2B{build}-cp311-cp311-{system}\.whl", lock), (build, system)
+
+
+def test_uika_started_by_the_setup_may_use_folder_links():
+    """uv makes one for Python. With Inno Setup's default the first start failed with "untrusted mount point"."""
+    assert "\nRedirectionGuard=no\n" in SETUP
